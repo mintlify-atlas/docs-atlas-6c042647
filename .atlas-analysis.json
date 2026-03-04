@@ -1,0 +1,98 @@
+{
+  "projectType": "saas",
+  "projectName": "The Search Thing",
+  "projectDescription": "Local-first semantic search system that makes your files, images, and videos instantly searchable.",
+  "theme": "aspen",
+  "primaryColor": "#adadad",
+  "lightColor": "#3d3d3d",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/semantic-search",
+              "features/file-indexing",
+              "features/video-search",
+              "features/image-search"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/environment",
+              "configuration/file-types",
+              "configuration/ignore-rules"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/helix-db",
+              "architecture/rust-extensions",
+              "architecture/indexing-pipeline"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Endpoints",
+            "pages": [
+              "api/overview",
+              "api/index",
+              "api/search",
+              "api/thumbnails"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Development",
+        "groups": [
+          {
+            "group": "Contributing",
+            "pages": [
+              "development/setup",
+              "development/building",
+              "development/testing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Semantic search across files, images, and videos",
+    "Sub-millisecond response targets for interactive search",
+    "Directory indexing with ignore rules",
+    "Desktop UI with file open actions",
+    "Natural language queries with ranked results",
+    "Video transcript and frame summary embeddings",
+    "Local-first architecture with Helix DB"
+  ],
+  "publicApiSurface": [
+    "GET /api/index - Start indexing a directory",
+    "GET /api/index/status - Check indexing job status",
+    "GET /api/search - Search indexed content",
+    "GET /api/thumbnails/{content_hash} - Retrieve video thumbnails",
+    "walk_and_get_files - Rust function for filesystem walking",
+    "rust_indexer - Rust function for fast indexing",
+    "get_file_type_with_extension - Rust function for file type detection",
+    "get_base64_bytes - Rust function for image encoding"
+  ]
+}
