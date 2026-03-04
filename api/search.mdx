@@ -1,0 +1,281 @@
+---
+title: 'Search endpoint'
+description: 'Perform semantic searches across indexed content'
+---
+
+## Search content
+
+```http
+GET /api/search
+```
+
+Performs a semantic search across all indexed text files, videos, and images. The search uses vector embeddings to find content semantically similar to your query, not just keyword matching.
+
+<Note>
+  The search endpoint uses the `goated_search` function which implements Reciprocal Rank Fusion (RRF) to merge results from multiple sources and rank them by relevance.
+</Note>
+
+### Query parameters
+
+<ParamField query="q" type="string" required>
+  The search query text. This can be a natural language question, keywords, or a description of what you're looking for.
+</ParamField>
+
+### Response
+
+<ResponseField name="query" type="string">
+  The original search query that was executed.
+</ResponseField>
+
+<ResponseField name="results" type="array">
+  An array of search results, sorted by relevance score. Each result contains different fields depending on the content type (file, video, or image).
+</ResponseField>
+
+### Result object structure
+
+Each result in the `results` array includes:
+
+<ResponseField name="label" type="string">
+  The type of content. Possible values:
+  - `file` - Text file or code file
+  - `video` - Video content (transcript or frame)
+  - `image` - Image file
+</ResponseField>
+
+<ResponseField name="score" type="number">
+  The relevance score for this result. Higher scores indicate better matches. Scores are calculated using rank-based fusion with a keyword match boost.
+</ResponseField>
+
+<ResponseField name="rank" type="integer">
+  The rank of this result within its source type (file, video, or image).
+</ResponseField>
+
+<ResponseField name="source" type="string">
+  The source of the result: `file`, `video`, or `image`.
+</ResponseField>
+
+<ResponseField name="path" type="string">
+  The file system path to the content.
+</ResponseField>
+
+<ResponseField name="content" type="string | null">
+  The text content snippet that matched the query. For videos, this is `null` as video results reference transcripts stored separately.
+</ResponseField>
+
+#### File-specific fields
+
+<ResponseField name="file_id" type="string">
+  Unique identifier for the file.
+</ResponseField>
+
+#### Video-specific fields
+
+<ResponseField name="chunk_id" type="string">
+  Unique identifier for the transcript chunk or frame.
+</ResponseField>
+
+<ResponseField name="video_id" type="string">
+  Unique identifier for the video.
+</ResponseField>
+
+<ResponseField name="content_hash" type="string">
+  SHA-256 hash of the video content, used for thumbnail URLs.
+</ResponseField>
+
+<ResponseField name="thumbnail_url" type="string">
+  URL to retrieve the video thumbnail (only present if thumbnail exists).
+</ResponseField>
+
+#### Image-specific fields
+
+<ResponseField name="image_id" type="string">
+  Unique identifier for the image.
+</ResponseField>
+
+### Errors
+
+<ResponseField name="500" type="Internal Server Error">
+  An error occurred during the search. The response includes a `detail` field with the error message.
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:8000/api/search?q=machine+learning+algorithms"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "http://localhost:8000/api/search",
+    params={"q": "machine learning algorithms"}
+)
+results = response.json()
+
+print(f"Query: {results['query']}")
+print(f"Found {len(results['results'])} results\n")
+
+for i, result in enumerate(results['results'][:5], 1):
+    print(f"{i}. [{result['label']}] {result['path']}")
+    print(f"   Score: {result['score']:.4f}")
+    if result.get('content'):
+        print(f"   Snippet: {result['content'][:100]}...")
+    print()
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "http://localhost:8000/api/search?q=machine+learning+algorithms"
+);
+const results = await response.json();
+
+console.log(`Query: ${results.query}`);
+console.log(`Found ${results.results.length} results\n`);
+
+results.results.slice(0, 5).forEach((result, i) => {
+  console.log(`${i + 1}. [${result.label}] ${result.path}`);
+  console.log(`   Score: ${result.score.toFixed(4)}`);
+  if (result.content) {
+    console.log(`   Snippet: ${result.content.substring(0, 100)}...`);
+  }
+  console.log();
+});
+```
+
+```go Go
+package main
+
+import (
+    "encoding/json"
+    "fmt"
+    "io"
+    "net/http"
+    "net/url"
+)
+
+type SearchResponse struct {
+    Query   string                   `json:"query"`
+    Results []map[string]interface{} `json:"results"`
+}
+
+func main() {
+    query := url.QueryEscape("machine learning algorithms")
+    resp, err := http.Get("http://localhost:8000/api/search?q=" + query)
+    if err != nil {
+        panic(err)
+    }
+    defer resp.Body.Close()
+
+    body, _ := io.ReadAll(resp.Body)
+    var results SearchResponse
+    json.Unmarshal(body, &results)
+
+    fmt.Printf("Query: %s\n", results.Query)
+    fmt.Printf("Found %d results\n\n", len(results.Results))
+
+    for i, result := range results.Results[:5] {
+        fmt.Printf("%d. [%s] %s\n", i+1, result["label"], result["path"])
+        fmt.Printf("   Score: %.4f\n", result["score"])
+        if content, ok := result["content"].(string); ok && content != "" {
+            fmt.Printf("   Snippet: %s...\n", content[:100])
+        }
+        fmt.Println()
+    }
+}
+```
+
+</CodeGroup>
+
+### Example response
+
+```json
+{
+  "query": "machine learning algorithms",
+  "results": [
+    {
+      "label": "file",
+      "file_id": "f7a3b2c1-4d5e-6f7g-8h9i-0j1k2l3m4n5o",
+      "content": "This module implements various machine learning algorithms including decision trees, random forests, and gradient boosting. The algorithms are optimized for performance and accuracy.",
+      "path": "/Users/john/projects/ml-lib/algorithms/ensemble.py",
+      "rank": 1,
+      "score": 0.0189,
+      "source": "file"
+    },
+    {
+      "label": "video",
+      "chunk_id": "c8d9e0f1-2a3b-4c5d-6e7f-8g9h0i1j2k3l",
+      "video_id": "v1a2b3c4-5d6e-7f8g-9h0i-1j2k3l4m5n6o",
+      "file_id": null,
+      "content": null,
+      "path": "/Users/john/videos/ml-course/lecture-05.mp4",
+      "content_hash": "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456",
+      "thumbnail_url": "http://localhost:8000/api/thumbnails/a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456",
+      "rank": 1,
+      "score": 0.0164,
+      "source": "video"
+    },
+    {
+      "label": "file",
+      "file_id": "g9h0i1j2-3k4l-5m6n-7o8p-9q0r1s2t3u4v",
+      "content": "A comprehensive guide to understanding and implementing machine learning algorithms from scratch. Covers supervised and unsupervised learning techniques.",
+      "path": "/Users/john/Documents/notes/ml-guide.md",
+      "rank": 2,
+      "score": 0.0159,
+      "source": "file"
+    },
+    {
+      "label": "image",
+      "image_id": "i5j6k7l8-9m0n-1o2p-3q4r-5s6t7u8v9w0x",
+      "content": "Diagram showing classification and regression algorithms",
+      "path": "/Users/john/images/diagrams/ml-algorithms.png",
+      "rank": 1,
+      "score": 0.0142,
+      "source": "image"
+    }
+  ]
+}
+```
+
+### Example error response
+
+```json
+{
+  "detail": "Error querying search index: connection timeout"
+}
+```
+
+## Search algorithm
+
+The search endpoint uses a sophisticated ranking algorithm:
+
+1. **Parallel search**: Queries are executed in parallel across file, video, and image embeddings
+2. **Reciprocal rank fusion**: Results from different sources are merged using RRF scoring
+3. **Keyword boost**: Results with exact keyword matches get a 1.2x score multiplier
+4. **Deduplication**: Duplicate results are removed based on content hash
+5. **Source prioritization**: Video results are slightly prioritized when scores are equal
+
+### Score calculation
+
+The score for each result is calculated as:
+
+```
+score = (1 / (rank + 60)) * keyword_multiplier
+```
+
+Where:
+- `rank` is the position in the source-specific results (1-indexed)
+- `keyword_multiplier` is 1.2 if the query keywords appear in the content or path, otherwise 1.0
+
+<Note>
+  Results are sorted by score in descending order, so higher scores appear first.
+</Note>
+
+## Performance tips
+
+- Search performance depends on the size of your index
+- The first search after starting the server may be slower due to model loading
+- Subsequent searches are typically fast (< 1 second for most queries)
+- More specific queries generally return better results than vague ones

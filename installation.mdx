@@ -1,0 +1,434 @@
+---
+title: Installation
+description: Complete installation guide for The Search Thing on macOS, Linux, and Windows
+---
+
+## Prerequisites
+
+The Search Thing requires several tools to be installed before you can run it. This guide covers installation for each platform.
+
+### Required software
+
+- **Python 3.11+**: Application runtime and indexing logic
+- **Rust**: For building the PyO3 native extension
+- **ffmpeg + ffprobe**: Video processing and audio extraction
+- **Docker**: Required for running Helix DB locally
+- **Node.js**: For the Electron desktop app
+- **uv**: Python package installer (recommended)
+
+<Note>
+If you want to try The Search Thing without a full dev setup, download the Windows `.exe` release from GitHub Releases (coming soon).
+</Note>
+
+## Platform-specific installation
+
+<Tabs>
+  <Tab title="macOS">
+    ### Install Homebrew
+
+    If you don't have Homebrew installed:
+
+    ```bash
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    ```
+
+    ### Install dependencies
+
+    ```bash
+    # Python 3.11+
+    brew install python@3.11
+
+    # Rust
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    source $HOME/.cargo/env
+
+    # ffmpeg and ffprobe
+    brew install ffmpeg
+
+    # Docker Desktop
+    brew install --cask docker
+
+    # Node.js
+    brew install node
+
+    # uv (Python package installer)
+    brew install uv
+    ```
+
+    ### Start Docker
+
+    Launch Docker Desktop from Applications or:
+
+    ```bash
+    open -a Docker
+    ```
+
+    Wait for Docker to finish starting before proceeding.
+
+    ### Verify installation
+
+    ```bash
+    python3 --version  # Should be 3.11 or higher
+    rustc --version
+    ffmpeg -version
+    docker --version
+    node --version
+    uv --version
+    ```
+  </Tab>
+
+  <Tab title="Linux">
+    ### Ubuntu / Debian
+
+    ```bash
+    # Update package list
+    sudo apt update
+
+    # Python 3.11+
+    sudo apt install python3.11 python3.11-venv python3-pip
+
+    # Rust
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    source $HOME/.cargo/env
+
+    # ffmpeg and ffprobe
+    sudo apt install ffmpeg
+
+    # Docker
+    sudo apt install docker.io
+    sudo systemctl start docker
+    sudo systemctl enable docker
+    sudo usermod -aG docker $USER
+
+    # Node.js
+    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+    sudo apt install nodejs
+
+    # uv (Python package installer)
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    ```
+
+    <Warning>
+    After adding your user to the docker group, you need to log out and back in for the changes to take effect.
+    </Warning>
+
+    ### Fedora / RHEL
+
+    ```bash
+    # Python 3.11+
+    sudo dnf install python3.11 python3-pip
+
+    # Rust
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    source $HOME/.cargo/env
+
+    # ffmpeg and ffprobe
+    sudo dnf install ffmpeg
+
+    # Docker
+    sudo dnf install docker
+    sudo systemctl start docker
+    sudo systemctl enable docker
+    sudo usermod -aG docker $USER
+
+    # Node.js
+    sudo dnf install nodejs
+
+    # uv
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    ```
+
+    ### Verify installation
+
+    ```bash
+    python3 --version  # Should be 3.11 or higher
+    rustc --version
+    ffmpeg -version
+    docker --version
+    node --version
+    uv --version
+    ```
+  </Tab>
+
+  <Tab title="Windows">
+    ### Install Python
+
+    Download Python 3.11 or higher from [python.org](https://www.python.org/downloads/).
+
+    <Warning>
+    Make sure to check "Add Python to PATH" during installation.
+    </Warning>
+
+    ### Install Rust
+
+    Download and run the Rust installer from [rustup.rs](https://rustup.rs/):
+
+    ```powershell
+    # Or use this command in PowerShell:
+    Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+    .\rustup-init.exe
+    ```
+
+    ### Install ffmpeg
+
+    1. Download ffmpeg from [ffmpeg.org](https://ffmpeg.org/download.html#build-windows)
+    2. Extract the archive
+    3. Add the `bin` folder to your PATH environment variable
+
+    Or use Chocolatey:
+
+    ```powershell
+    choco install ffmpeg
+    ```
+
+    ### Install Docker Desktop
+
+    Download Docker Desktop from [docker.com](https://www.docker.com/products/docker-desktop/).
+
+    After installation, start Docker Desktop and wait for it to finish initializing.
+
+    ### Install Node.js
+
+    Download Node.js from [nodejs.org](https://nodejs.org/) or use Chocolatey:
+
+    ```powershell
+    choco install nodejs
+    ```
+
+    ### Install uv
+
+    ```powershell
+    powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+    ```
+
+    ### Verify installation
+
+    Open a new PowerShell window and run:
+
+    ```powershell
+    python --version  # Should be 3.11 or higher
+    rustc --version
+    ffmpeg -version
+    docker --version
+    node --version
+    uv --version
+    ```
+  </Tab>
+</Tabs>
+
+## Install The Search Thing
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/AmaanBilwar/the-search-thing.git
+    cd the-search-thing
+    ```
+  </Step>
+
+  <Step title="Create Python virtual environment">
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        uv venv
+        source .venv/bin/activate
+        ```
+      </Tab>
+      
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        uv venv
+        .\.venv\Scripts\Activate.ps1
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Install Python dependencies">
+    ```bash
+    uv sync
+    ```
+
+    This installs all required packages from `pyproject.toml`:
+    - fastapi >= 0.128.0
+    - groq >= 1.0.0
+    - helix-py >= 0.2.31
+    - uvicorn >= 0.40.0
+    - python-dotenv >= 1.2.1
+    - google-genai >= 1.61.0
+  </Step>
+
+  <Step title="Build Rust extension">
+    Compile the native Rust extension:
+
+    ```bash
+    maturin develop --release
+    ```
+
+    This builds the `the_search_thing` Python module that provides:
+    - Fast filesystem walking
+    - Video thumbnail generation
+    - Image processing utilities
+  </Step>
+
+  <Step title="Get a Groq API key">
+    1. Sign up at [groq.com](https://console.groq.com/)
+    2. Create an API key
+    3. Copy it for the next step
+
+    <Warning>
+    The Search Thing requires a Groq API key for video transcription and image vision summaries.
+    </Warning>
+  </Step>
+
+  <Step title="Configure environment">
+    ```bash
+    cp .env.example .env
+    ```
+
+    Edit `.env` and set your configuration:
+
+    ```bash
+    PORT=8000
+    FRONTEND_URL=http://localhost:3000
+    GROQ_API_KEY=your_api_key_here
+    HELIX_PORT=7003
+    HELIX_LOCAL=True
+    ```
+  </Step>
+
+  <Step title="Install Electron app dependencies">
+    ```bash
+    cd client
+    npm install
+    cd ..
+    ```
+  </Step>
+</Steps>
+
+## Start services
+
+<Steps>
+  <Step title="Start Helix DB">
+    Make sure Docker is running, then:
+
+    ```bash
+    helix push dev
+    ```
+
+    This starts Helix DB locally on port 7003 using the configuration from `helix.toml`.
+  </Step>
+
+  <Step title="Start the API server">
+    In the project root with your virtual environment activated:
+
+    ```bash
+    uv run -m backend.app
+    ```
+
+    You should see:
+    ```
+    INFO:     Started server process
+    INFO:     Waiting for application startup.
+    INFO:     Application startup complete.
+    INFO:     Uvicorn running on http://0.0.0.0:8000
+    ```
+  </Step>
+
+  <Step title="Start the Electron app">
+    In a new terminal:
+
+    ```bash
+    cd client
+    npm run dev
+    ```
+
+    The desktop app should launch automatically.
+  </Step>
+</Steps>
+
+## Troubleshooting
+
+### Maturin build fails
+
+**Issue**: `maturin develop --release` fails with compiler errors.
+
+**Solution**:
+- Make sure Rust is installed: `rustc --version`
+- Update Rust: `rustup update`
+- On Windows, you may need Visual Studio Build Tools
+
+### Docker connection refused
+
+**Issue**: `helix push dev` fails with connection errors.
+
+**Solution**:
+- Make sure Docker Desktop is running
+- On Linux, verify the Docker daemon is running: `sudo systemctl status docker`
+- Check if you're in the docker group: `groups`
+
+### ffmpeg not found
+
+**Issue**: Video indexing fails with "ffmpeg not found".
+
+**Solution**:
+- Verify ffmpeg is on your PATH: `ffmpeg -version`
+- Restart your terminal after installing ffmpeg
+- On Windows, manually add ffmpeg to your PATH environment variable
+
+### API server won't start
+
+**Issue**: `uv run -m backend.app` fails.
+
+**Solution**:
+- Make sure your virtual environment is activated
+- Verify Python version: `python --version` (must be 3.11+)
+- Check if port 8000 is already in use
+- Verify all dependencies are installed: `uv sync`
+
+### Helix connection errors
+
+**Issue**: API logs show Helix connection errors.
+
+**Solution**:
+- Verify Helix is running: `docker ps | grep helix`
+- Check the port in `.env` matches `helix.toml`: both should be 7003
+- Try restarting Helix: `helix push dev`
+
+### Electron app won't launch
+
+**Issue**: `npm run dev` fails in the client directory.
+
+**Solution**:
+- Delete `node_modules` and reinstall: `rm -rf node_modules && npm install`
+- Make sure Node.js is installed: `node --version`
+- Check for errors in the console output
+
+## Storage locations
+
+The Search Thing stores data in the following locations:
+
+**Search history database**:
+- Windows: `C:\Users\<username>\AppData\Roaming\the-search-thing\search-history.db`
+- macOS: `~/Library/Application Support/the-search-thing/search-history.db`
+- Linux: `~/.config/the-search-thing/search-history.db`
+
+**Keybinds database**:
+- Windows: `C:\Users\<username>\AppData\Roaming\the-search-thing\keybinds.db`
+- macOS: `~/Library/Application Support/the-search-thing/keybinds.db`
+- Linux: `~/.config/the-search-thing/keybinds.db`
+
+**Video thumbnails**:
+- `<project_root>/videos/thumbnails/`
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Follow the quickstart guide to index your first directory
+  </Card>
+  
+  <Card title="Contributing" icon="code" href="https://github.com/AmaanBilwar/the-search-thing/blob/main/CONTRIBUTING.md">
+    Learn how to contribute to The Search Thing
+  </Card>
+</CardGroup>

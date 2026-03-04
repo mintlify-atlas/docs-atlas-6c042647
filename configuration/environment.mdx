@@ -1,0 +1,191 @@
+---
+title: Environment variables
+description: Configure The Search Thing using environment variables for ports, API keys, and external services
+---
+
+The Search Thing uses environment variables to configure server settings, API credentials, and external service connections. All variables are defined in a `.env` file at the project root.
+
+## Setup
+
+Copy the example environment file to create your configuration:
+
+```bash
+cp .env.example .env
+```
+
+Then edit `.env` with your specific values.
+
+## Server configuration
+
+<ParamField path="PORT" type="integer" default="8000">
+  The port number where the backend FastAPI server will listen for HTTP requests.
+
+  Used by `backend/app.py` to start the uvicorn server.
+
+  ```bash
+  PORT=8000
+  ```
+</ParamField>
+
+<ParamField path="FRONTEND_URL" type="string" default="http://localhost:3000">
+  The URL where your frontend application is running. Used to configure CORS middleware in the backend.
+
+  The backend will only accept requests from this origin.
+
+  ```bash
+  FRONTEND_URL=http://localhost:3000
+  ```
+
+  <Note>
+    Make sure this matches your actual frontend URL. For production deployments, set this to your production domain.
+  </Note>
+</ParamField>
+
+## LLM API keys
+
+The Search Thing supports multiple LLM providers for semantic search and embeddings. Configure the API key for your chosen provider.
+
+<ParamField path="GEMINI_API_KEY" type="string">
+  API key for Google's Gemini models.
+
+  ```bash
+  GEMINI_API_KEY=your_api_key_here
+  ```
+
+  <Warning>
+    Always use `GEMINI_API_KEY` as the variable name for Gemini API keys. Do not use alternative names.
+  </Warning>
+</ParamField>
+
+<ParamField path="OPENAI_API_KEY" type="string">
+  API key for OpenAI models. Required when using OpenAI's embedding models.
+
+  ```bash
+  OPENAI_API_KEY=your_api_key_here
+  ```
+
+  <Note>
+    The `OPENAI_API_KEY` is required for the Embed function in Helix queries. See `db/queries.hx:107` for implementation details.
+  </Note>
+</ParamField>
+
+<ParamField path="GROQ_API_KEY" type="string" required>
+  API key for Groq's fast inference API. This is the primary LLM provider used by The Search Thing.
+
+  ```bash
+  GROQ_API_KEY=your_api_key_here
+  ```
+
+  The Groq client is initialized in `backend/utils/clients.py` and will raise an error if this key is missing:
+
+  ```python backend/utils/clients.py
+  api_key = os.getenv("GROQ_API_KEY")
+  if not api_key:
+      raise ValueError("GROQ_API_KEY not found in environment variables")
+  ```
+
+  <Warning>
+    The application requires `GROQ_API_KEY` to function. The backend will fail to start if this variable is not set.
+  </Warning>
+</ParamField>
+
+## Helix configuration
+
+The Search Thing uses [Helix](https://helix.ml) as its database and query engine for semantic search.
+
+<ParamField path="HELIX_PORT" type="integer" default="7003">
+  The port number where the Helix database server is running.
+
+  ```bash
+  HELIX_PORT=7003
+  ```
+
+  This should match the port configured in your `helix.toml` file:
+
+  ```toml helix.toml
+  [local.dev]
+  port = 7003
+  build_mode = "dev"
+  ```
+
+  The Helix client is initialized with this port in `backend/utils/clients.py:23`:
+
+  ```python
+  helix_port = int(os.getenv("HELIX_PORT", "7002"))
+  _helix_client = Helix_Client(local=helix_is_local, port=helix_port)
+  ```
+</ParamField>
+
+<ParamField path="HELIX_LOCAL" type="boolean" default="True">
+  Whether to connect to a local Helix instance or a remote cloud deployment.
+
+  Set to `True` (or `true`) for local development, or `False` for cloud deployments.
+
+  ```bash
+  HELIX_LOCAL=True
+  ```
+
+  The value is parsed case-insensitively in `backend/utils/clients.py:22`:
+
+  ```python
+  helix_is_local = os.getenv("HELIX_LOCAL", "true").lower() == "true"
+  ```
+</ParamField>
+
+## Example configuration
+
+Here's a complete example `.env` file for local development:
+
+<CodeGroup>
+```bash Development
+# Server
+PORT=8000
+FRONTEND_URL=http://localhost:3000
+
+# LLM API keys
+GEMINI_API_KEY=
+OPENAI_API_KEY=your_openai_key_here
+GROQ_API_KEY=your_groq_key_here
+
+# Helix
+HELIX_PORT=7003
+HELIX_LOCAL=True
+```
+
+```bash Production
+# Server
+PORT=8000
+FRONTEND_URL=https://yourdomain.com
+
+# LLM API keys
+GEMINI_API_KEY=
+OPENAI_API_KEY=your_openai_key_here
+GROQ_API_KEY=your_groq_key_here
+
+# Helix
+HELIX_PORT=7003
+HELIX_LOCAL=False
+```
+</CodeGroup>
+
+## Security best practices
+
+<Warning>
+  Never commit your `.env` file to version control. The `.env` file is already listed in `.gitignore`.
+</Warning>
+
+- Store API keys securely and rotate them regularly
+- Use different API keys for development and production environments
+- Limit API key permissions to only what's required
+- For production deployments, use a secrets management service (e.g., AWS Secrets Manager, HashiCorp Vault)
+
+## Validation
+
+The application validates critical environment variables at startup:
+
+- **GROQ_API_KEY**: Required. The application will raise a `ValueError` if missing.
+- **PORT**: Optional. Defaults to `8000`. Invalid values will fallback to the default.
+- **HELIX_PORT**: Optional. Defaults to `7002`. Must be a valid integer.
+- **HELIX_LOCAL**: Optional. Defaults to `true`. Any value except `true` (case-insensitive) is treated as `false`.
+
+If you encounter startup errors, check your `.env` file for missing or invalid values.

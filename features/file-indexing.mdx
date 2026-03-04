@@ -1,0 +1,275 @@
+---
+title: File indexing
+description: Index text files for semantic search with deduplication and filtering
+---
+
+The Search Thing indexes text files from your filesystem and creates searchable embeddings. The indexer walks directories, filters by file type, deduplicates content, and generates embeddings for semantic search.
+
+## Supported file types
+
+The Rust-powered file walker scans directories and filters files by extension:
+
+<CodeGroup>
+```rust File walker (src/walk.rs:38)
+pub fn walk_and_get_text_file_batch(
+    dir: String,
+    text_exts: Vec<String>,      // Extensions to include
+    ignore_exts: Vec<String>,    // Extensions to skip
+    ignore_files: Vec<String>,   // Filenames to skip
+    cursor: usize,               // Pagination cursor
+    batch_size: usize,           // Files per batch
+) -> PyResult<(Vec<(String, String)>, usize, bool, usize, usize)>
+```
+
+```python Example usage
+from the_search_thing import walk_and_get_text_file_batch
+
+text_exts = ["py", "js", "ts", "md", "txt"]
+ignore_exts = ["pyc", "jpg", "png"]
+ignore_files = [".env", "credentials.json"]
+
+batch, next_cursor, is_done, scanned, skipped = walk_and_get_text_file_batch(
+    "/path/to/project",
+    text_exts,
+    ignore_exts,
+    ignore_files,
+    cursor=0,
+    batch_size=100
+)
+```
+</CodeGroup>
+
+### Extension normalization
+
+Extensions are automatically normalized to lowercase with leading dots:
+
+```rust
+// From src/walk.rs:46
+let mut text_ext_set = HashSet::new();
+for ext in text_exts {
+    let mut normalized = ext.to_lowercase();
+    if !normalized.starts_with('.') {
+        normalized = format!(".", normalized);
+    }
+    text_ext_set.insert(normalized);
+}
+```
+
+<Note>
+You can pass extensions with or without dots ("py" or ".py") — both work.
+</Note>
+
+## Indexing process
+
+The indexer follows these steps for each file:
+
+### 1. Walk and read files
+
+```rust
+// From src/walk.rs:18
+pub fn walk_and_get_files_content(dir: String) -> PyResult<HashMap<String, String>> {
+    let mut files_content = HashMap::new();
+    for entry in WalkDir::new(dir) {
+        let path = entry.path().to_string_lossy().to_string();
+        if entry.path().is_file() {
+            match get_file_contents(path.clone()) {
+                Ok(content) => {
+                    files_content.insert(path, content);
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+    Ok(files_content)
+}
+```
+
+### 2. Compute content hash
+
+```python
+# From backend/indexer/file_indexer.py:49
+try:
+    content_hash = compute_file_hash(file_path)
+except Exception as e:
+    print(f"[WARN] Skipping (hash failed): {file_path} — {e}")
+```
+
+### 3. Check for duplicates
+
+```python
+# From backend/indexer/file_indexer.py:63
+try:
+    existing = await get_file_by_hash(content_hash)
+except Exception as e:
+    print(f"[WARN] Hash lookup failed: {file_path} — {e}")
+    existing = None
+
+if existing:
+    results.append({
+        "path": file_path,
+        "file_id": existing.get("file_id"),
+        "indexed": False,
+        "error": "Duplicate content hash",
+    })
+    print(f"[SKIP] Already indexed file: {file_path}")
+    continue
+```
+
+<Info>
+Deduplication prevents indexing the same content multiple times, saving storage and processing time.
+</Info>
+
+### 4. Create file node and embeddings
+
+```python
+# From backend/indexer/file_indexer.py:80
+file_id = str(uuid.uuid4())
+try:
+    await create_file(file_id, content_hash, content, path=file_path)
+    await create_file_embeddings(file_id, content, path=file_path)
+    results.append({"path": file_path, "file_id": file_id, "indexed": True})
+    print(f"[OK] Indexed file: {file_path}")
+except Exception as e:
+    print(f"[ERROR] Indexing failed for {file_path}: {e}")
+```
+
+## Complete indexing example
+
+<CodeGroup>
+```python Index a directory
+from backend.indexer.file_indexer import file_indexer
+
+results = await file_indexer(
+    file_paths=["/path/to/project"]
+)
+
+for result in results:
+    if result["indexed"]:
+        print(f"✓ {result['path']} (ID: {result['file_id']})")
+    else:
+        print(f"✗ {result['path']} — {result.get('error', 'Unknown error')}")
+```
+
+```python Index multiple paths
+results = await file_indexer(
+    file_paths=[
+        "/path/to/project1",
+        "/path/to/project2/file.py",
+        "/path/to/docs"
+    ]
+)
+```
+</CodeGroup>
+
+## Helix database operations
+
+The indexer uses HelixDB for storage and vector search:
+
+### Create file node
+
+```python
+# From backend/indexer/file_indexer.py:101
+async def create_file(file_id: str, content_hash: str, content: str, path: str) -> str:
+    file_params = {
+        "file_id": file_id,
+        "content_hash": content_hash,
+        "content": content,
+        "path": path,
+    }
+    
+    def _query() -> str:
+        helix_client = get_helix_client()
+        return json.dumps(helix_client.query("CreateFile", file_params))
+    
+    return await asyncio.to_thread(_query)
+```
+
+### Create embeddings
+
+```python
+# From backend/indexer/file_indexer.py:142
+async def create_file_embeddings(file_id: str, content: str, path: str) -> str:
+    file_params = {"file_id": file_id, "content": content, "path": path}
+    
+    def _query() -> str:
+        helix_client = get_helix_client()
+        return json.dumps(
+            helix_client.query(
+                "CreateFileEmbeddings",
+                file_params,
+            )
+        )
+    
+    return await asyncio.to_thread(_query)
+```
+
+### Query by hash
+
+```python
+# From backend/indexer/file_indexer.py:116
+async def get_file_by_hash(content_hash: str) -> dict | None:
+    def _query() -> list:
+        helix_client = get_helix_client()
+        return helix_client.query("GetFileByHash", {"content_hash": content_hash})
+    
+    response = await asyncio.to_thread(_query)
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except json.JSONDecodeError:
+            return None
+    
+    if isinstance(response, dict):
+        file = response.get("file")
+        if isinstance(file, list):
+            return file[0] if file else None
+        if isinstance(file, dict):
+            return file
+        return None
+    
+    if isinstance(response, list):
+        return response[0] if response else None
+    return None
+```
+
+<Tip>
+Content hashing enables efficient deduplication — identical files are only indexed once, even if they exist at different paths.
+</Tip>
+
+## Error handling
+
+The indexer gracefully handles errors at each step:
+
+```python
+# Path validation
+if not p.exists():
+    print(f"[WARN] Skipping (not found): {path}")
+    results.append({
+        "path": path,
+        "file_id": None,
+        "indexed": False,
+        "error": "path not found",
+    })
+    continue
+
+# File walking
+try:
+    files_content = walk_and_get_files_content(path)
+except Exception as e:
+    print(f"[WARN] Skipping (walk failed): {path} — {e}")
+    results.append(
+        {"path": path, "file_id": None, "indexed": False, "error": str(e)}
+    )
+    continue
+```
+
+<Accordion title="Example error result">
+```json
+{
+  "path": "/invalid/path",
+  "file_id": null,
+  "indexed": false,
+  "error": "path not found"
+}
+```
+</Accordion>

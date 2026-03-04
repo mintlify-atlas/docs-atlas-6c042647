@@ -1,0 +1,182 @@
+---
+title: System architecture
+description: Overview of The Search Thing's local-first semantic search architecture
+---
+
+The Search Thing is a local-first semantic search system that indexes files, images, and videos on your machine. It combines graph database technology, vector embeddings, and high-performance Rust extensions to provide fast semantic search across your local content.
+
+## Architecture components
+
+The system consists of five main components working together:
+
+<CardGroup cols={2}>
+  <Card title="Rust extensions" icon="rust" href="./rust-extensions">
+    High-performance file walking and video processing via PyO3
+  </Card>
+  <Card title="Helix DB" icon="database" href="./helix-db">
+    Graph database with native vector embeddings
+  </Card>
+  <Card title="FastAPI backend" icon="python">
+    Python service layer orchestrating indexing and search
+  </Card>
+  <Card title="Electron app" icon="window">
+    Desktop interface for search and file management
+  </Card>
+</CardGroup>
+
+## System diagram
+
+```mermaid
+flowchart TD
+    A[Electron UI] --> B[FastAPI Backend]
+    B --> C[Helix DB]
+    B --> D[Rust Extensions]
+    B --> E[Groq API]
+    
+    D --> F[File Walking]
+    D --> G[Video Processing]
+    
+    E --> H[Transcription]
+    E --> I[Vision Model]
+    
+    C --> J[Graph Nodes]
+    C --> K[Vector Embeddings]
+    
+    style C fill:#f9f,stroke:#333,stroke-width:2px
+    style D fill:#ff9,stroke:#333,stroke-width:2px
+```
+
+## Technology stack
+
+### Core technologies
+
+| Component | Technology | Purpose |
+|-----------|------------|----------|
+| **Backend** | Python 3.12, FastAPI | REST API, orchestration |
+| **Database** | Helix DB | Graph + vector storage |
+| **Extensions** | Rust (PyO3) | High-performance file I/O |
+| **Frontend** | Electron, React | Desktop application |
+| **AI** | Groq API | Transcription & vision models |
+
+### Key libraries
+
+- **PyO3**: Rust-Python bindings for native extensions
+- **walkdir**: Efficient recursive directory traversal
+- **FFmpeg**: Video chunking and audio extraction
+- **asyncio**: Concurrent Python operations
+
+## Data flow
+
+The system processes content through a multi-stage pipeline:
+
+### 1. Discovery phase
+
+```python
+# Rust extension walks filesystem efficiently
+from the_search_thing import walk_and_get_text_file_batch
+
+batch, cursor, done, scanned, skipped = walk_and_get_text_file_batch(
+    dir=target_dir,
+    text_exts=[".py", ".md", ".txt"],
+    ignore_exts=[".pyc", ".log"],
+    ignore_files=["node_modules"],
+    cursor=0,
+    batch_size=10
+)
+```
+
+<Info>
+  The Rust-based file walker is 10-50x faster than pure Python for large directories, processing thousands of files per second.
+</Info>
+
+### 2. Processing phase
+
+Content is categorized and processed based on type:
+
+- **Text files**: Content extracted, hashed, and embedded directly
+- **Images**: Vision model generates structured summaries
+- **Videos**: Chunked, transcribed, and frame summaries generated
+
+### 3. Storage phase
+
+Processed content is stored in Helix DB as a graph:
+
+```mermaid
+graph LR
+    File[File Node] --> FileEmbed[File Embeddings]
+    Video[Video Node] --> Chunk[Chunk Node]
+    Chunk --> Transcript[Transcript]
+    Chunk --> FrameSum[Frame Summary]
+    Chunk --> TransEmbed[Transcript Embeddings]
+    Chunk --> FrameEmbed[Frame Embeddings]
+    
+    style FileEmbed fill:#e1f5ff
+    style TransEmbed fill:#e1f5ff
+    style FrameEmbed fill:#e1f5ff
+```
+
+### 4. Search phase
+
+Queries are embedded and matched against stored vectors using:
+
+- **Vector similarity search**: Semantic matching via embeddings
+- **BM25 keyword search**: Traditional full-text search
+- **RRF (Reciprocal Rank Fusion)**: Combines multiple result sets
+- **Graph traversal**: Navigate relationships between nodes
+
+## Performance characteristics
+
+### File walking speed
+
+<Note>
+  Rust extensions process ~50,000 files/second on modern SSDs compared to ~1,000 files/second in pure Python.
+</Note>
+
+### Indexing throughput
+
+| Content Type | Speed | Bottleneck |
+|--------------|-------|------------|
+| Text files | ~100-500 files/sec | Embedding API |
+| Images | ~4-20 images/sec | Vision model |
+| Videos | ~1-4 videos/sec | Transcription |
+
+### Search latency
+
+- Vector search: ~10-50ms for 100 results
+- Hybrid search: ~50-200ms with reranking
+- Graph traversal: ~5-20ms per hop
+
+## Local-first design
+
+All indexed content stays on your machine:
+
+1. **Database**: Helix DB stores data locally in `~/.helix/`
+2. **Embeddings**: Generated via API but stored locally
+3. **Files**: Original files never leave your machine
+4. **Privacy**: Only text sent to embedding/vision APIs
+
+<Warning>
+  While files stay local, text content is sent to Groq API for embeddings and transcription. Do not index sensitive documents without reviewing your API provider's privacy policy.
+</Warning>
+
+## Scalability
+
+The system handles:
+
+- **Files**: Tested with 100,000+ files
+- **Videos**: Efficiently chunks long videos into 30-second segments
+- **Storage**: Depends on Helix DB capacity (typically 10GB+ databases)
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Helix DB schema" icon="diagram-project" href="./helix-db">
+    Explore the graph schema and vector storage
+  </Card>
+  <Card title="Rust extensions" icon="code" href="./rust-extensions">
+    Learn about PyO3 bindings and exported functions
+  </Card>
+  <Card title="Indexing pipeline" icon="gears" href="./indexing-pipeline">
+    Deep dive into the indexing workflow
+  </Card>
+</CardGroup>

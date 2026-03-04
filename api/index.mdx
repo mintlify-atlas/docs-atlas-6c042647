@@ -1,0 +1,280 @@
+---
+title: 'Indexing endpoints'
+description: 'Start and monitor indexing jobs'
+---
+
+## Start indexing job
+
+<Note>
+  This endpoint starts a non-blocking background indexing job. Use the status endpoint to monitor progress.
+</Note>
+
+```http
+GET /api/index
+```
+
+Starts an asynchronous indexing job for the specified directory. The job will scan for text files, videos, and images, then create semantic embeddings for searchability.
+
+### Query parameters
+
+<ParamField query="dir" type="string" required>
+  The absolute path to the directory you want to index. Can be a single file or a directory. If a directory is provided, it will be recursively scanned for supported file types.
+</ParamField>
+
+### Response
+
+<ResponseField name="success" type="boolean">
+  Always `true` when the job is successfully queued.
+</ResponseField>
+
+<ResponseField name="job_id" type="string">
+  A unique hexadecimal identifier for the indexing job. Use this ID to check the job status.
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:8000/api/index?dir=/Users/john/Documents"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "http://localhost:8000/api/index",
+    params={"dir": "/Users/john/Documents"}
+)
+result = response.json()
+print(f"Job ID: {result['job_id']}")
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "http://localhost:8000/api/index?dir=/Users/john/Documents"
+);
+const result = await response.json();
+console.log(`Job ID: ${result.job_id}`);
+```
+
+</CodeGroup>
+
+### Example response
+
+```json
+{
+  "success": true,
+  "job_id": "a1b2c3d4e5f6789012345678901234ab"
+}
+```
+
+---
+
+## Check indexing status
+
+```http
+GET /api/index/status
+```
+
+Returns the current status and progress of an indexing job.
+
+### Query parameters
+
+<ParamField query="job_id" type="string" required>
+  The job ID returned from the `/api/index` endpoint.
+</ParamField>
+
+### Response
+
+The response structure varies based on the current phase of the indexing job:
+
+<ResponseField name="job_id" type="string">
+  The unique identifier for this job.
+</ResponseField>
+
+<ResponseField name="dir" type="string">
+  The directory path being indexed.
+</ResponseField>
+
+<ResponseField name="phase" type="string">
+  The current phase of the indexing job. Possible values:
+  - `scan_text` - Scanning for text files
+  - `index_text` - Creating embeddings for text files
+  - `index_video` - Processing video files
+  - `index_image` - Processing image files
+  - `completed` - Job finished successfully
+  - `failed` - Job encountered an error
+</ResponseField>
+
+<ResponseField name="batch_size" type="integer">
+  The number of files processed in each batch (default: 10).
+</ResponseField>
+
+<ResponseField name="text_found" type="integer">
+  Total number of text files discovered.
+</ResponseField>
+
+<ResponseField name="text_indexed" type="integer">
+  Number of text files successfully indexed.
+</ResponseField>
+
+<ResponseField name="text_skipped" type="integer">
+  Number of text files skipped (already indexed or ignored).
+</ResponseField>
+
+<ResponseField name="text_errors" type="integer">
+  Number of text files that failed to index.
+</ResponseField>
+
+<ResponseField name="video_found" type="integer">
+  Total number of video files discovered.
+</ResponseField>
+
+<ResponseField name="video_indexed" type="integer">
+  Number of video files successfully indexed.
+</ResponseField>
+
+<ResponseField name="video_skipped" type="integer">
+  Number of video files skipped.
+</ResponseField>
+
+<ResponseField name="video_errors" type="integer">
+  Number of video files that failed to index.
+</ResponseField>
+
+<ResponseField name="image_found" type="integer">
+  Total number of image files discovered.
+</ResponseField>
+
+<ResponseField name="image_indexed" type="integer">
+  Number of image files successfully indexed.
+</ResponseField>
+
+<ResponseField name="image_skipped" type="integer">
+  Number of image files skipped.
+</ResponseField>
+
+<ResponseField name="image_errors" type="integer">
+  Number of image files that failed to index.
+</ResponseField>
+
+<ResponseField name="error" type="string">
+  Error message if the job failed (only present when phase is `failed`).
+</ResponseField>
+
+### Errors
+
+<ResponseField name="404" type="Not Found">
+  The specified job ID does not exist.
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:8000/api/index/status?job_id=a1b2c3d4e5f6789012345678901234ab"
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    "http://localhost:8000/api/index/status",
+    params={"job_id": "a1b2c3d4e5f6789012345678901234ab"}
+)
+status = response.json()
+print(f"Phase: {status['phase']}")
+print(f"Indexed: {status.get('text_indexed', 0)} text files")
+```
+
+```javascript JavaScript
+const response = await fetch(
+  "http://localhost:8000/api/index/status?job_id=a1b2c3d4e5f6789012345678901234ab"
+);
+const status = await response.json();
+console.log(`Phase: ${status.phase}`);
+console.log(`Indexed: ${status.text_indexed || 0} text files`);
+```
+
+</CodeGroup>
+
+### Example response (in progress)
+
+```json
+{
+  "job_id": "a1b2c3d4e5f6789012345678901234ab",
+  "dir": "/Users/john/Documents",
+  "phase": "index_text",
+  "batch_size": 10,
+  "text_found": 150,
+  "text_indexed": 87,
+  "text_skipped": 12,
+  "text_errors": 0
+}
+```
+
+### Example response (completed)
+
+```json
+{
+  "job_id": "a1b2c3d4e5f6789012345678901234ab",
+  "dir": "/Users/john/Documents",
+  "phase": "completed",
+  "batch_size": 10,
+  "text_found": 150,
+  "text_indexed": 145,
+  "text_skipped": 12,
+  "text_errors": 5,
+  "video_found": 23,
+  "video_indexed": 20,
+  "video_skipped": 2,
+  "video_errors": 1,
+  "image_found": 87,
+  "image_indexed": 85,
+  "image_skipped": 1,
+  "image_errors": 1
+}
+```
+
+### Example response (error)
+
+```json
+{
+  "detail": "Job not found"
+}
+```
+
+## Indexing workflow
+
+The indexing process follows these phases:
+
+1. **scan_text** - The job scans the directory for text files based on configured extensions
+2. **index_text** - Creates semantic embeddings for text file content
+3. **index_video** - Processes video files, extracting transcripts and frame summaries
+4. **index_image** - Processes image files and creates visual embeddings
+5. **completed** - All phases finished successfully
+
+<Note>
+  Files are deduplicated using content hashing. If a file with the same content hash already exists in the index, it will be skipped.
+</Note>
+
+## File type support
+
+The indexer supports various file types based on the configuration in `config/file_types.json`:
+
+- **Text files**: Source code, markdown, plain text, and other text-based formats
+- **Video files**: MP4, MOV, AVI, and other video formats
+- **Image files**: JPEG, PNG, GIF, and other image formats
+
+### Ignoring files
+
+You can configure files and extensions to ignore in `config/ignore.json`:
+
+```json
+{
+  "ignore_extensions": [".log", ".tmp"],
+  "ignore_files": ["package-lock.json", "yarn.lock"]
+}
+```

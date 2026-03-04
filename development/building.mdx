@@ -1,0 +1,256 @@
+---
+title: Building
+description: Build the Rust extensions, Python package, and Electron app
+---
+
+The Search Thing consists of several components that need to be built: Rust extensions for high-performance file processing, the Python backend package, and the Electron desktop application.
+
+## Architecture overview
+
+The Search Thing uses a multi-layer architecture:
+
+- **Rust + PyO3** (`src/`) - Filesystem walking, video chunking, audio extraction, thumbnail capture
+- **Python indexers** (`backend/indexer/`) - File embeddings, video transcript and frame summary embeddings, image summary embeddings
+- **Helix DB** (`db/schema.hx`, `db/queries.hx`) - Graph and vector storage
+- **FastAPI** (`backend/app.py`) - Indexing/search API
+- **Electron UI** (`client/`) - Desktop search experience
+
+## Building the Rust extensions
+
+The Rust extensions provide high-performance primitives for file operations.
+
+### Development build
+
+For development with faster compilation:
+
+```bash
+maturin develop
+```
+
+### Release build
+
+For optimized performance (recommended):
+
+```bash
+maturin develop --release
+```
+
+<Note>
+The `--release` flag enables optimizations and significantly improves runtime performance. Use this for testing realistic performance.
+</Note>
+
+### Rust modules
+
+The Rust codebase includes the following modules:
+
+- `src/lib.rs` - PyO3 module definition and Python bindings
+- `src/walk.rs` - Fast directory walking with parallelization
+- `src/index.rs` - File indexing logic
+- `src/vid.rs` - Video chunking and processing
+- `src/aud.rs` - Audio extraction from video files
+- `src/img.rs` - Image processing and thumbnail generation
+- `src/filetype_check.rs` - File type detection
+- `src/helpers.rs` - Utility functions
+- `src/read_file.rs` - Fast file reading
+
+### Dependencies
+
+The Rust extensions use the following key dependencies (from `Cargo.toml`):
+
+```toml
+[dependencies]
+pyo3 = { version = "0.27.2", features = ["extension-module"] }
+walkdir = "2.5.0"
+rayon = "1.11.0"
+file_type = "0.8.11"
+image = "0.25.9"
+base64 = "0.22.1"
+```
+
+<Warning>
+If you modify any Rust code, you must rebuild the extension with `maturin develop --release` before the changes will be reflected in the Python code.
+</Warning>
+
+## Building the Python package
+
+The Python package is built using maturin as specified in `pyproject.toml`.
+
+### Package configuration
+
+```toml
+[project]
+name = "the-search-thing"
+version = "0.1.0"
+description = "the fastest search tool for your OS"
+readme = "README.md"
+requires-python = ">=3.11"
+```
+
+### Python dependencies
+
+The backend uses the following dependencies:
+
+- `fastapi>=0.128.0` - API framework
+- `google-genai>=1.61.0` - Google AI integration
+- `groq>=1.0.0` - Groq API for transcription and vision
+- `helix-py>=0.2.31` - Helix DB client
+- `python-dotenv>=1.2.1` - Environment variable management
+- `uvicorn>=0.40.0` - ASGI server
+
+### Installing in development mode
+
+Dependencies are managed with `uv`:
+
+```bash
+uv sync
+```
+
+This installs all dependencies from `pyproject.toml` and sets up the package in editable mode.
+
+## Building the Electron app
+
+The Electron client is built using Vite and electron-builder.
+
+### Development build
+
+For development with hot-reload:
+
+```bash
+cd client
+npm run dev
+```
+
+This runs the Electron app in development mode with:
+- Hot module replacement (HMR)
+- React Fast Refresh
+- Automatic reloading on changes
+
+### Production builds
+
+The client supports building for multiple platforms:
+
+<CodeGroup>
+```bash Windows
+npm run build:win
+```
+
+```bash macOS
+npm run build:mac
+```
+
+```bash Linux
+npm run build:linux
+```
+
+```bash Unpacked (all platforms)
+npm run build:unpack
+```
+</CodeGroup>
+
+Each build command runs two steps:
+1. `vite:build:app` - Builds the Vite application
+2. `electron:build:<platform>` - Packages the Electron app
+
+### Build configuration
+
+The Electron build is configured in `electron-builder.yml`. The Vite configuration is in `electron.vite.config.ts`.
+
+### Client technology stack
+
+From `package.json`:
+
+- **React 19** - UI framework
+- **TypeScript 5** - Type safety
+- **Vite 7** - Build tool
+- **Electron 37** - Desktop framework
+- **TailwindCSS 4** - Styling
+- **Radix UI** - Component primitives
+- **better-sqlite3** - Local storage for search history and keybinds
+
+## Build scripts reference
+
+All build scripts from `client/package.json`:
+
+| Script | Description |
+|--------|-------------|
+| `npm run dev` | Start development server with hot-reload |
+| `npm run format` | Format code with Prettier |
+| `npm run lint` | Lint and fix TypeScript/React code |
+| `npm run vite:build:app` | Build the Vite application |
+| `npm run electron:build:win` | Build Windows executable |
+| `npm run electron:build:mac` | Build macOS application |
+| `npm run electron:build:linux` | Build Linux application |
+| `npm run build:unpack` | Build unpacked directory (faster, for testing) |
+
+## Common build issues
+
+### Rust compilation errors
+
+**Issue**: Maturin build fails with compilation errors
+
+**Solution**: Ensure you have the latest Rust toolchain:
+
+```bash
+rustup update
+```
+
+### Python version mismatch
+
+**Issue**: Build fails due to Python version
+
+**Solution**: The Search Thing requires Python 3.11+. Check your version:
+
+```bash
+python --version
+```
+
+### Node.js dependencies
+
+**Issue**: Electron build fails with dependency errors
+
+**Solution**: Clean install dependencies:
+
+```bash
+cd client
+rm -rf node_modules package-lock.json
+npm install
+```
+
+### Electron native modules
+
+**Issue**: better-sqlite3 fails to build
+
+**Solution**: Rebuild native modules for Electron:
+
+```bash
+cd client
+npm run postinstall
+```
+
+### Build cache issues
+
+**Issue**: Changes not reflected after rebuild
+
+**Solution**: Clean the build outputs:
+
+```bash
+# Clean Rust build
+cargo clean
+
+# Clean Electron build
+cd client
+rm -rf out dist
+```
+
+## Development workflow
+
+When actively developing:
+
+1. **Backend changes**: The API server with `--reload` flag automatically restarts
+2. **Rust changes**: Rebuild with `maturin develop --release`
+3. **Frontend changes**: Vite HMR automatically updates the UI
+4. **Database schema changes**: Run `helix push dev` to update the Helix DB
+
+<Note>
+The Electron UI communicates with the FastAPI backend using IPC. See `client/lib/conveyor/handlers/search-handler.ts` for implementation details.
+</Note>

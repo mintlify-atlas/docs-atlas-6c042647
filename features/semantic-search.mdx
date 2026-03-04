@@ -1,0 +1,171 @@
+---
+title: Semantic search
+description: Natural language search powered by vector embeddings
+---
+
+The Search Thing uses semantic search to find files, videos, and images using natural language queries. Instead of keyword matching, it understands the meaning behind your search and finds relevant content based on semantic similarity.
+
+## How semantic search works
+
+Semantic search converts your query and indexed content into high-dimensional vectors (embeddings) that capture meaning. By measuring the distance between vectors in embedding space, the system finds content that's semantically similar to your query—even if exact keywords don't match.
+
+<Info>
+The Search Thing uses HelixDB to generate and search embeddings locally. All vector operations happen on your machine.
+</Info>
+
+### Search across content types
+
+The system searches three types of content simultaneously:
+
+- **Text files**: Direct embeddings of file content
+- **Video transcripts**: Word-level timestamped transcriptions embedded by chunk
+- **Video frames**: AI-generated frame summaries embedded for visual search
+- **Images**: Vision model summaries embedded with structured metadata
+
+## Natural language queries
+
+You can search using natural language instead of exact keywords:
+
+```python
+await search_files("authentication logic for user login")
+await search_videos("person talking about machine learning")
+await search_images("sunset over mountains")
+```
+
+From `backend/search.py:92`:
+
+```python
+async def search_files(search_query: str, limit: int = 10) -> dict:
+    """
+    Search file embeddings and return raw results plus LLM summary.
+    """
+    search_params = {"search_text": search_query, "limit": limit}
+    response = get_helix_client().query("SearchFileEmbeddings", search_params)
+    
+    results: list[dict] = []
+    top_contents: list[str] = []
+    
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        results.append({
+            "file_id": entry.get("file_id"),
+            "content": entry.get("content"),
+            "path": entry.get("path"),
+        })
+```
+
+## Unified search
+
+Search across all content types at once using the `goated_search` function:
+
+```python
+result = await goated_search("database schema design")
+```
+
+From `backend/search.py:178`:
+
+```python
+async def goated_search(search_query: str) -> dict:
+    # Run all searches in parallel
+    (file_search_results, 
+     video_search_results, 
+     image_search_results) = await asyncio.gather(
+        asyncio.to_thread(helix_client.query, "SearchFileEmbeddings", file_search_params),
+        asyncio.to_thread(helix_client.query, "SearchTranscriptAndFrameEmbeddings", video_search_params),
+        asyncio.to_thread(helix_client.query, "SearchImageEmbeddings", image_search_params),
+        return_exceptions=True,
+    )
+```
+
+### Ranking algorithm
+
+Results are ranked using Reciprocal Rank Fusion (RRF) with keyword boosting:
+
+<CodeGroup>
+```python Score calculation
+# From backend/search.py:430
+def attach_rank_score(items: list[dict], source: str) -> None:
+    for rank, item in enumerate(items, start=1):
+        item["rank"] = rank
+        score = 1 / (rank + 60)  # RRF formula
+        if has_keyword_match(item):
+            score *= 1.2  # Boost exact keyword matches
+        item["score"] = score
+        item["source"] = source
+```
+
+```python Keyword matching
+# From backend/search.py:417
+keywords = re.findall(r"\w+", search_query.lower())
+
+def has_keyword_match(item: dict) -> bool:
+    if not keywords:
+        return False
+    content = item.get("content")
+    path = item.get("path")
+    content_lower = content.lower() if isinstance(content, str) else ""
+    path_lower = path.lower() if isinstance(path, str) else ""
+    return any(
+        keyword in content_lower or keyword in path_lower 
+        for keyword in keywords
+    )
+```
+</CodeGroup>
+
+<Note>
+Video results receive priority in the final ranking when scores are equal, since video content typically has richer context.
+</Note>
+
+## Deduplication
+
+Results are deduplicated across searches to prevent showing the same content multiple times:
+
+```python
+# From backend/search.py:452
+deduped: list[dict] = []
+seen: set[tuple] = set()
+for item in combined:
+    key = (
+        item.get("label"),
+        item.get("file_id") or item.get("chunk_id"),
+        item.get("video_id"),
+        item.get("image_id"),
+        item.get("path"),
+        item.get("content"),
+    )
+    if key in seen:
+        continue
+    seen.add(key)
+    deduped.append(item)
+```
+
+## Search examples
+
+<Accordion title="Search for code patterns">
+```python
+result = await search_files("error handling in API routes", limit=5)
+for item in result["results"]:
+    print(f"{item['path']}: {item['content'][:100]}")
+```
+</Accordion>
+
+<Accordion title="Search for video content">
+```python
+result = await search_videos("tutorial on authentication", limit=5)
+for item in result["results"]:
+    print(f"Video chunk: {item['file_id']} at {item['path']}")
+```
+</Accordion>
+
+<Accordion title="Combined search">
+```python
+result = await goated_search("database migration")
+for item in result["results"][:10]:
+    print(f"[{item['label']}] {item['path']} (score: {item['score']:.3f})")
+```
+</Accordion>
+
+<Tip>
+Use more descriptive queries for better results. Instead of "login", try "user authentication with JWT tokens".
+</Tip>

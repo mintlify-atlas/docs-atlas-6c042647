@@ -1,0 +1,223 @@
+---
+title: Development environment setup
+description: Set up your local development environment for The Search Thing
+---
+
+This guide will walk you through setting up your development environment for The Search Thing, a local-first semantic search system.
+
+## Prerequisites
+
+Before you begin, ensure you have the following installed on your system:
+
+- **Python 3.11+** - Required for the backend API and indexing services
+- **Rust** - Required for building the PyO3/maturin extensions
+- **ffmpeg + ffprobe** - Must be available on your PATH for video processing
+- **Docker** - Required for running Helix DB locally
+- **Node.js** - Required for the Electron client application
+- **uv** - Python package manager for dependency management
+
+<Note>
+The Search Thing uses Helix DB for vector and graph storage. You'll need a Groq API key for transcription and vision summaries.
+</Note>
+
+## Setup steps
+
+<Steps>
+
+<Step title="Install Python dependencies">
+
+First, create a virtual environment using `uv`:
+
+```bash
+uv venv
+```
+
+Then activate the virtual environment based on your operating system:
+
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    source .venv/bin/activate
+    uv sync
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    .\.venv\Scripts\Activate.ps1
+    uv sync
+    ```
+  </Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Build the Rust extension">
+
+The Search Thing uses PyO3 to provide fast Rust-based indexing primitives. Build the extension using maturin:
+
+```bash
+maturin develop --release
+```
+
+<Note>
+The `--release` flag builds the extension with optimizations. If you change any Rust code later, you'll need to rebuild using this command.
+</Note>
+
+</Step>
+
+<Step title="Configure environment variables">
+
+Copy the example environment file and configure it:
+
+```bash
+cp .env.example .env
+```
+
+Edit the `.env` file to set the following required variables:
+
+```bash
+# Backend port
+PORT=8000
+
+# Frontend URL
+FRONTEND_URL=http://localhost:3000
+
+# API Keys
+GEMINI_API_KEY=your_gemini_key_here
+OPENAI_API_KEY=your_openai_key_here
+GROQ_API_KEY=your_groq_key_here
+
+# Helix DB configuration
+HELIX_PORT=7003
+HELIX_LOCAL=True
+```
+
+<Warning>
+The Groq API key is required for transcription and vision summaries. Make sure to obtain a valid key from [Groq](https://groq.com).
+</Warning>
+
+</Step>
+
+<Step title="Setup Helix DB Docker container">
+
+Make sure Docker is running, then push the Helix development environment:
+
+```bash
+helix push dev
+```
+
+<Note>
+Because `helix.toml` is already defined in the repository, you don't need to run `helix init`.
+</Note>
+
+The Helix configuration is defined in `helix.toml`:
+
+```toml
+[project]
+name = "the-search-thing"
+queries = "./db/"
+container_runtime = "docker"
+
+[local.dev]
+port = 7003
+build_mode = "dev"
+```
+
+</Step>
+
+<Step title="Start the backend API">
+
+Start the FastAPI backend server:
+
+```bash
+uv run -m backend.app
+```
+
+Alternatively, you can use uvicorn directly:
+
+```bash
+uvicorn backend.app:app --reload
+```
+
+The API will be available at `http://localhost:8000`.
+
+</Step>
+
+<Step title="Start the Electron app">
+
+In a new terminal window, navigate to the client directory and start the development server:
+
+```bash
+cd client
+npm install
+npm run dev
+```
+
+The Electron app will launch automatically with hot-reload enabled.
+
+</Step>
+
+</Steps>
+
+## Verify your setup
+
+Once everything is running, you can verify your setup by testing the API endpoints.
+
+### Index a directory
+
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl "http://localhost:8000/api/index?dir=/path/to/folder"
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    curl.exe --get "http://localhost:8000/api/index" --data-urlencode "dir=C:\path with spaces"
+    ```
+  </Tab>
+</Tabs>
+
+### Search
+
+```bash
+curl "http://localhost:8000/api/search?q=meeting notes"
+```
+
+<Note>
+Indexing is non-blocking and returns a job ID. Video indexing splits videos into chunks, extracts audio and thumbnails, and embeds transcripts and frame summaries.
+</Note>
+
+## Configuration files
+
+The Search Thing uses several configuration files:
+
+- `config/file_types.json` - Defines supported file types
+- `config/ignore.json` - Specifies files and extensions to ignore during indexing
+
+## Troubleshooting
+
+### Docker not running
+
+If `helix push dev` fails, ensure Docker is running on your system.
+
+### Rust build errors
+
+Make sure you have the latest version of Rust installed:
+
+```bash
+rustup update
+```
+
+### Port conflicts
+
+If port 8000 or 7003 is already in use, you can change the ports in your `.env` file.
+
+### ffmpeg not found
+
+Ensure ffmpeg and ffprobe are installed and available on your PATH. You can verify with:
+
+```bash
+ffmpeg -version
+ffprobe -version
+```

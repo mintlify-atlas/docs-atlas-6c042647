@@ -1,0 +1,701 @@
+---
+title: Indexing pipeline
+description: End-to-end flow from file discovery to vector embeddings in Helix DB
+---
+
+The indexing pipeline processes local files, images, and videos through multiple stages: discovery, extraction, AI processing, and storage in Helix DB with vector embeddings.
+
+## Pipeline overview
+
+The indexing process follows this flow:
+
+```mermaid
+flowchart TD
+    A[Start Job] --> B[Load Config]
+    B --> C[Scan Text Files]
+    C --> D[Batch Process]
+    D --> E{More Batches?}
+    E -->|Yes| D
+    E -->|No| F[Scan Videos]
+    F --> G[Chunk & Extract]
+    G --> H[Transcribe Audio]
+    H --> I[Summarize Frames]
+    I --> J[Create DB Nodes]
+    J --> K[Scan Images]
+    K --> L[Generate Summaries]
+    L --> M[Create DB Nodes]
+    M --> N[Finish Job]
+    
+    style G fill:#ff9,stroke:#333,stroke-width:2px
+    style H fill:#f9f,stroke:#333,stroke-width:2px
+    style I fill:#f9f,stroke:#333,stroke-width:2px
+```
+
+## Phase 1: Job initialization
+
+Indexing starts when a user selects a directory in the UI.
+
+### Entry point
+
+```python
+# backend/services/indexing.py:194
+async def run_indexing_job(dir: str, job_id: str, batch_size: int = 10) -> None:
+    create_job(job_id, dir, batch_size)
+    
+    try:
+        ext_to_category = _load_extension_to_category()
+        text_exts = _get_text_extensions(ext_to_category)
+        video_exts = _get_video_extensions(ext_to_category)
+        img_exts = _get_img_extensions(ext_to_category)
+        
+        ignore_exts, ignore_files = _load_ignore_config()
+        # ...
+```
+
+### Configuration loading
+
+The system loads two config files:
+
+**File types** (`config/file_types.json`):
+```json
+{
+  "text": [".py", ".md", ".txt", ".js", ".ts"],
+  "video": [".mp4", ".avi", ".mov", ".mkv"],
+  "image": [".jpg", ".png", ".gif", ".webp"]
+}
+```
+
+**Ignore patterns** (`config/ignore.json`):
+```json
+{
+  "ignore_extensions": [".pyc", ".log", ".cache"],
+  "ignore_files": ["node_modules", ".git", "__pycache__"]
+}
+```
+
+<Info>
+  File type categories determine how content is processed. Text files are embedded directly, while images and videos require AI model processing.
+</Info>
+
+## Phase 2: Text file indexing
+
+### File discovery
+
+Rust extension walks the directory in batches:
+
+```python
+# backend/services/indexing.py:229-248
+while True:
+    batch, cursor, done, scanned_count, skipped_count = await asyncio.to_thread(
+        walk_and_get_text_file_batch,
+        dir,
+        text_exts,
+        ignore_exts_sorted,
+        ignore_files_sorted,
+        cursor,
+        batch_size,
+    )
+    
+    total_found += scanned_count
+    non_text_skipped += skipped_count
+    
+    if batch:
+        update_job(job_id, phase="index_text")
+        batch_results = await _process_batch(batch, job_id)
+        text_indexed += batch_results["indexed"]
+        errors += batch_results["errors"]
+    
+    if done:
+        break
+```
+
+**Batch structure:**
+```python
+[
+    ("/path/to/file1.py", "def hello(): ..."),
+    ("/path/to/file2.md", "# Documentation\n..."),
+    # ... up to batch_size items
+]
+```
+
+### Deduplication check
+
+```python
+# backend/services/indexing.py:146-150
+content_hash = compute_file_hash(path)
+existing = await get_file_by_hash(content_hash)
+
+if existing:
+    logger.info("[SKIP] Already indexed: %s", path)
+    return True
+```
+
+Hash computation uses SHA-256:
+
+```python
+# backend/utils/content_hash.py
+def compute_file_hash(file_path: str) -> str:
+    sha256 = hashlib.sha256()
+    with open(file_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(8192), b''):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+```
+
+### Database operations
+
+For each new file:
+
+```python
+# backend/services/indexing.py:162-166
+file_id = str(uuid.uuid4())
+await create_file(file_id, content_hash, content, path=path)
+await create_file_embeddings(file_id, content, path=path)
+```
+
+These call Helix DB queries:
+
+```python
+# backend/indexer/file_indexer.py:100-113
+async def create_file(file_id: str, content_hash: str, content: str, path: str) -> str:
+    file_params = {
+        "file_id": file_id,
+        "content_hash": content_hash,
+        "content": content,
+        "path": path,
+    }
+    
+    def _query() -> str:
+        helix_client = get_helix_client()
+        return json.dumps(helix_client.query("CreateFile", file_params))
+    
+    return await asyncio.to_thread(_query)
+```
+
+The `CreateFileEmbeddings` query automatically generates vectors:
+
+```hx
+QUERY CreateFileEmbeddings (file_id: String, content: String, path:String) =>
+    file <- N<File>({file_id: file_id})
+    file_embeddings <- AddV<FileEmbeddings>(Embed(content), {
+        file_id: file_id,
+        content: content,
+        path: path
+    })
+    edge <- AddE<HasFileEmbeddings>::From(file)::To(file_embeddings)
+    RETURN "Success"
+```
+
+<Note>
+  The `Embed(content)` function is provided by Helix DB and generates vector embeddings using the configured embedding model.
+</Note>
+
+### Parallel processing
+
+Batches are processed concurrently:
+
+```python
+# backend/services/indexing.py:173-191
+async def _process_batch(batch: list[tuple[str, str]], job_id: str) -> dict[str, int]:
+    tasks = [
+        asyncio.create_task(index_single_file(path, content, job_id))
+        for path, content in batch
+    ]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    
+    indexed = 0
+    errors = 0
+    for result in results:
+        if isinstance(result, Exception):
+            errors += 1
+        elif result:
+            indexed += 1
+        else:
+            errors += 1
+    
+    return {"indexed": indexed, "errors": errors}
+```
+
+With a batch size of 10, up to 10 files are indexed simultaneously.
+
+## Phase 3: Video indexing
+
+### Video discovery
+
+```python
+# backend/services/indexing.py:316-323
+video_files = await asyncio.to_thread(
+    _collect_files_by_extension_with_ignore,
+    dir,
+    video_exts,
+    ignore_exts,
+    ignore_files,
+)
+video_found = len(video_files)
+```
+
+### Rust-based processing
+
+Each video goes through the Rust indexer:
+
+```python
+# backend/indexer/video_indexer.py:646-661
+print("\n=== Step 1 & 2: Chunking + Audio/Thumbnail Extraction (Rust) ===")
+paths_for_rust = [item["path"] for item in video_items]
+results = rust_indexer(paths_for_rust, 30.0, str(output_dir))
+num_of_chunks = len(results) if results else 0
+
+print(f"\nGot {num_of_chunks} chunk results:")
+for r in results:
+    chunk_path, audio_path, thumbnails = r.split("|")
+    thumb_start, thumb_mid, thumb_end = thumbnails.split(",")
+    print(f"Chunk: {chunk_path}")
+    print(f"  Audio: {audio_path}")
+    print(f"  Thumbnails: {thumb_start}, {thumb_mid}, {thumb_end}")
+```
+
+The Rust indexer:
+1. Splits video into 30-second chunks using FFmpeg
+2. Extracts audio from each chunk (MP3)
+3. Generates 3 thumbnails per chunk (start, middle, end)
+4. Returns results in parallel
+
+### In-memory data structures
+
+```python
+# backend/indexer/video_indexer.py:664-683
+audio_data: dict[str, bytes] = {}
+thumbnails_data: dict[str, list[bytes]] = {}
+
+for r in results:
+    chunk_path, audio_path, thumbnails_str = r.split("|")
+    chunk_stem = Path(chunk_path).stem
+    
+    # Load audio into memory
+    if audio_path != "NO_AUDIO":
+        audio_p = Path(audio_path)
+        if audio_p.exists():
+            audio_data[audio_p.stem] = audio_p.read_bytes()
+    
+    # Load thumbnails into memory
+    thumb_paths = [p.strip() for p in thumbnails_str.split(",")]
+    if thumb_paths:
+        thumbnails_data[chunk_stem] = []
+        for p in thumb_paths:
+            tp = Path(p.strip())
+            if tp.exists():
+                thumbnails_data[chunk_stem].append(tp.read_bytes())
+```
+
+<Info>
+  Files are read into memory once and passed to AI models as bytes. This avoids redundant disk I/O during parallel processing.
+</Info>
+
+### Transcription
+
+Audio chunks are transcribed using Groq's Whisper API:
+
+```python
+# backend/indexer/video_indexer.py:22-60
+def transcribe_audio_file_groq(audio_path: Path | tuple[str, bytes]) -> dict:
+    client = get_groq_client()
+    
+    if isinstance(audio_path, tuple):
+        chunk_key, file_content = audio_path
+        file_arg: tuple[str, bytes] = (f"{chunk_key}.mp3", file_content)
+    else:
+        with open(audio_path, "rb") as file:
+            file_content = file.read()
+        file_arg = (audio_path.name, file_content)
+    
+    granularities: List[Literal["word", "segment"]] = ["word"]
+    transcription = client.audio.transcriptions.create(
+        file=file_arg,
+        model="whisper-large-v3-turbo",
+        temperature=0,
+        response_format="verbose_json",
+        timestamp_granularities=granularities,
+    )
+    
+    # Parse segments and words with timestamps
+    result = {
+        "audio_file": audio_label,
+        "language": transcript_dict.get("language", "en"),
+        "duration": round(transcript_dict.get("duration", 0), 3),
+        "segments": []
+    }
+    # ...
+```
+
+Transcripts are processed 4 at a time:
+
+```python
+# backend/indexer/video_indexer.py:169-214
+async def generate_transcripts(audio_data: dict[str, bytes]) -> dict[str, dict]:
+    loop = asyncio.get_event_loop()
+    max_workers = 4
+    
+    def process_batch():
+        results = {}
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_key = {
+                executor.submit(transcribe_audio_file_groq, (k, v)): k
+                for k, v in audio_data.items()
+            }
+            
+            for future in as_completed(future_to_key):
+                chunk_key = future_to_key[future]
+                result = future.result()
+                results[chunk_key] = result
+        
+        return results
+    
+    results = await loop.run_in_executor(None, process_batch)
+    return results
+```
+
+**Transcript output:**
+```json
+{
+  "audio_file": "video_chunk_000",
+  "language": "en",
+  "duration": 29.847,
+  "segments": [
+    {
+      "id": 0,
+      "start": 0.0,
+      "end": 5.2,
+      "text": "Welcome to the tutorial",
+      "words": [
+        {"word": "Welcome", "start": 0.0, "end": 0.5, "probability": 0.99},
+        {"word": "to", "start": 0.5, "end": 0.7, "probability": 0.98},
+        // ...
+      ]
+    }
+  ]
+}
+```
+
+### Frame summarization
+
+Thumbnails are summarized using Groq's vision model:
+
+```python
+# backend/indexer/video_indexer.py:277-343
+async def generate_frame_summaries(
+    thumbnails_data: dict[str, list[bytes]],
+) -> dict[str, list[dict]]:
+    client = get_groq_client()
+    batch_size = 5
+    max_workers = 4
+    
+    def summarize_image_bytes(image_id: str, image_bytes: bytes) -> dict:
+        data_uri = _bytes_to_data_uri(image_bytes, "jpeg")
+        prompt = (
+            "You are an expert vision assistant. Provide a concise JSON summary for "
+            "the provided video frame. Respond with JSON only (no code fences). Use the schema: "
+            '{"summary": "<1-2 sentences>", "objects": ["..."], "actions": ["..."], '
+            '"setting": "<location or scene>", "quality": "<good|low>"}'
+        )
+        response = client.chat.completions.create(
+            model="meta-llama/llama-4-maverick-17b-128e-instruct",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }
+            ],
+            max_tokens=500,
+            temperature=0.2,
+        )
+        content = response.choices[0].message.content
+        summary_payload = _normalize_summary_content(content)
+        return {"image": image_id, "summary": summary_payload}
+```
+
+**Frame summary output:**
+```json
+{
+  "image": "video_chunk_000_1",
+  "summary": {
+    "summary": "A person typing on a laptop keyboard",
+    "objects": ["laptop", "keyboard", "hands"],
+    "actions": ["typing"],
+    "setting": "indoor workspace",
+    "quality": "good"
+  }
+}
+```
+
+### Video node creation
+
+```python
+# backend/indexer/video_indexer.py:704-706
+await create_video(video_id, content_hash, num_of_chunks, path=video_path)
+print(f"[OK] Created video node: {video_id} with {num_of_chunks} chunks")
+```
+
+### Chunk node creation
+
+For each chunk:
+
+```python
+# backend/indexer/video_indexer.py:713-799
+for r in results:
+    chunk_path, audio_path, _ = r.split("|")
+    audio_stem = Path(audio_path).stem
+    chunk_stem = Path(chunk_path).stem
+    transcript_data = transcript_results.get(audio_stem)
+    
+    # Calculate timing
+    duration = transcript_data.get("duration", 30.0)
+    start_time = cumulative_time
+    end_time = cumulative_time + float(duration)
+    cumulative_time = end_time
+    
+    # Create chunk node
+    chunk_id = str(uuid.uuid4())
+    await create_chunk(
+        video_id=video_id,
+        chunk_id=chunk_id,
+        start_time=int(start_time),
+        end_time=int(end_time),
+        transcript=transcript_text,
+    )
+    
+    # Link video -> chunk
+    await create_video_chunk_relationship(video_id, chunk_id)
+    
+    # Create transcript node
+    await create_transcript_node(chunk_id=chunk_id, content=transcript_text)
+    
+    # Create transcript embeddings
+    await create_transcript_embeddings(
+        chunk_id=chunk_id,
+        content=json.dumps(transcript_data)
+    )
+    
+    # Create frame summary embeddings
+    frame_summary_entries = frame_summary_results.get(chunk_stem)
+    if frame_summary_entries:
+        await create_frame_summary_node(
+            chunk_id=chunk_id,
+            content=json.dumps(frame_summary_entries)
+        )
+        await create_frame_summary_embeddings(
+            chunk_id=chunk_id,
+            content=json.dumps(frame_summary_entries)
+        )
+```
+
+<Note>
+  Each chunk gets two vector embeddings: one for the transcript and one for the frame summaries. This allows search to match either spoken content or visual content.
+</Note>
+
+## Phase 4: Image indexing
+
+### Image discovery
+
+```python
+# backend/services/indexing.py:404-410
+image_files = await asyncio.to_thread(
+    _collect_files_by_extension, dir, img_exts
+)
+image_found = len(image_files)
+```
+
+### Image processing
+
+```python
+# backend/indexer/image_indexer.py:31-119
+async def img_indexer(file_paths: List[str] | str) -> List[dict]:
+    results: List[dict] = []
+    for path in file_paths:
+        p = Path(path)
+        
+        # Read image bytes
+        image_bytes = p.read_bytes()
+        mime_hint = _mime_hint_from_path(p)
+        
+        # Check for duplicates
+        content_hash = compute_bytes_hash(image_bytes)
+        existing = await get_image_by_hash(content_hash)
+        if existing:
+            results.append({"path": path, "indexed": False, "error": "Duplicate"})
+            continue
+        
+        # Generate summary
+        data_uri = _bytes_to_data_uri(image_bytes, mime_hint)
+        summary_payload, embedding_text = await generate_summary(data_uri)
+        
+        # Create nodes
+        image_id = uuid.uuid4().hex
+        await create_img(image_id, content_hash, json.dumps(summary_payload), path=path)
+        await create_img_embeddings(image_id, embedding_text, path=path)
+        
+        results.append({"path": path, "image_id": image_id, "indexed": True})
+```
+
+Image summaries use the same vision model as video frames:
+
+```python
+# backend/indexer/image_indexer.py:263-313
+async def generate_summary(image_data_uri: str) -> tuple[dict, str]:
+    client = get_groq_client()
+    prompt = (
+        "You are an expert vision assistant. Provide a concise JSON summary for "
+        "the provided image. Respond with JSON only (no code fences). Use the schema: "
+        '{"summary": "<1-2 sentences>", "objects": ["..."], "actions": ["..."], '
+        '"setting": "<location or scene>", "ocr": "<visible text or empty>", "quality": "<good|low>"}'
+    )
+    
+    response = client.chat.completions.create(
+        model="meta-llama/llama-4-maverick-17b-128e-instruct",
+        messages=[...],
+        max_tokens=500,
+        temperature=0.2,
+    )
+    
+    summary_payload = _normalize_summary_content(response.choices[0].message.content)
+    embedding_text = _build_embedding_text(summary_payload)
+    
+    return summary_payload, embedding_text
+```
+
+The embedding text combines all fields:
+
+```python
+# backend/indexer/image_indexer.py:240-260
+def _build_embedding_text(summary: dict) -> str:
+    parts: list[str] = []
+    
+    add("summary", summary.get("summary"))
+    add("objects", summary.get("objects"))
+    add("actions", summary.get("actions"))
+    add("setting", summary.get("setting"))
+    add("ocr", summary.get("ocr"))
+    add("quality", summary.get("quality"))
+    
+    return " | ".join(parts)
+```
+
+**Example embedding text:**
+```
+summary: A wooden toy figure standing on a table | objects: toy, figure, table | actions: standing | setting: indoor, close-up | quality: good
+```
+
+## Phase 5: Job completion
+
+```python
+# backend/services/indexing.py:449-476
+logger.info(
+    "[SUMMARY] Job completed - Found: %d, Indexed: %d, Skipped: %d, Errors: %d",
+    total_found,
+    text_indexed,
+    non_text_skipped,
+    errors,
+)
+
+finish_job(job_id)
+```
+
+Job status is tracked throughout:
+
+```python
+# backend/services/indexing_status.py
+def create_job(job_id: str, directory: str, batch_size: int):
+    JOBS[job_id] = {
+        "status": "running",
+        "phase": "initializing",
+        "directory": directory,
+        "batch_size": batch_size,
+        "text_found": 0,
+        "text_indexed": 0,
+        "video_found": 0,
+        "video_indexed": 0,
+        "image_found": 0,
+        "image_indexed": 0,
+        # ...
+    }
+
+def update_job(job_id: str, **kwargs):
+    if job_id in JOBS:
+        JOBS[job_id].update(kwargs)
+```
+
+## Error handling
+
+Errors are logged but don't stop the pipeline:
+
+```python
+# backend/services/indexing.py:146-170
+try:
+    content_hash = compute_file_hash(path)
+except Exception as e:
+    logger.error("[ERROR] Hash failed: %s - %s", path, e)
+    return False
+
+try:
+    await create_file(file_id, content_hash, content, path=path)
+    await create_file_embeddings(file_id, content, path=path)
+    logger.info("[OK] Indexed: %s", path)
+    return True
+except Exception as e:
+    logger.error("[ERROR] Failed: %s - %s", path, e)
+    return False
+```
+
+<Warning>
+  Failed files are counted as errors but don't halt indexing. Check logs for details on skipped content.
+</Warning>
+
+## Performance optimization
+
+### Batching strategy
+
+- **Text files**: Process 10 at a time (configurable)
+- **Transcription**: 4 concurrent API calls
+- **Frame summaries**: 5 images per request, 4 concurrent requests
+- **Image indexing**: Sequential (due to API rate limits)
+
+### Parallel execution
+
+```mermaid
+gantt
+    title Video Processing Timeline
+    dateFormat X
+    axisFormat %s
+    
+    section Rust
+    Chunk videos    :0, 30
+    Extract audio (parallel)   :30, 40
+    Extract thumbs (parallel)  :30, 40
+    
+    section Python
+    Transcribe (4 workers)     :40, 80
+    Summarize frames (4 workers) :40, 80
+    Create DB nodes            :80, 90
+```
+
+### Memory management
+
+- Files read in batches to limit memory
+- Audio/thumbnails loaded into memory once per video
+- Results streamed to database, not accumulated
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Helix DB schema" icon="database" href="./helix-db">
+    See how indexed data is stored
+  </Card>
+  <Card title="Rust extensions" icon="rust" href="./rust-extensions">
+    Learn about performance-critical functions
+  </Card>
+  <Card title="System overview" icon="diagram-project" href="./overview">
+    Return to architecture overview
+  </Card>
+</CardGroup>

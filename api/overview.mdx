@@ -1,0 +1,106 @@
+---
+title: 'API overview'
+description: 'Introduction to The Search Thing API'
+---
+
+## Introduction
+
+The Search Thing API is a local-first semantic search system that allows you to index and search across text files, videos, and images. The API provides endpoints for indexing content, checking indexing status, performing semantic searches, and retrieving video thumbnails.
+
+## Base URL
+
+The API runs locally and is accessible at:
+
+```
+http://localhost:8000
+```
+
+You can configure the port using the `PORT` environment variable.
+
+## Authentication
+
+The Search Thing API does not require authentication. It is designed to run locally and uses CORS middleware to restrict access to the configured frontend origin.
+
+<Note>
+  The API uses CORS middleware with `allow_origins` set to the `FRONTEND_URL` environment variable. Make sure to configure this if you're accessing the API from a web frontend.
+</Note>
+
+## Base path
+
+All API endpoints are prefixed with `/api`:
+
+- `/api/index` - Start indexing jobs
+- `/api/index/status` - Check indexing status
+- `/api/search` - Perform semantic searches
+- `/api/thumbnails/{content_hash}` - Retrieve video thumbnails
+
+## Error handling
+
+The API uses standard HTTP status codes to indicate success or failure:
+
+### Success codes
+
+<ResponseField name="200" type="OK">
+  The request was successful.
+</ResponseField>
+
+### Error codes
+
+<ResponseField name="400" type="Bad Request">
+  The request was invalid. This typically occurs when:
+  - Invalid thumbnail ID format (must be 64-character hexadecimal)
+  - Missing required parameters
+</ResponseField>
+
+<ResponseField name="404" type="Not Found">
+  The requested resource was not found. This occurs when:
+  - Job ID does not exist
+  - Thumbnail file does not exist
+</ResponseField>
+
+<ResponseField name="500" type="Internal Server Error">
+  An error occurred while processing the request. The response will include a detail message with more information.
+</ResponseField>
+
+### Error response format
+
+Error responses follow the FastAPI HTTPException format:
+
+```json
+{
+  "detail": "Error message describing what went wrong"
+}
+```
+
+## Examples
+
+### Start an indexing job
+
+```bash
+curl "http://localhost:8000/api/index?dir=/path/to/directory"
+```
+
+### Search for content
+
+```bash
+curl "http://localhost:8000/api/search?q=machine+learning"
+```
+
+### Check indexing status
+
+```bash
+curl "http://localhost:8000/api/index/status?job_id=abc123"
+```
+
+## Rate limiting
+
+There are no rate limits enforced by the API since it runs locally.
+
+## SDKs and libraries
+
+The Search Thing API is a standard REST API that can be accessed using any HTTP client. No official SDKs are provided, but you can use popular HTTP libraries like:
+
+- Python: `requests`, `httpx`, `aiohttp`
+- JavaScript: `fetch`, `axios`
+- Go: `net/http`
+- Rust: `reqwest`

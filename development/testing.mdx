@@ -1,0 +1,284 @@
+---
+title: Testing
+description: Run tests, linting, and code quality checks for The Search Thing
+---
+
+This guide covers the testing and code quality tools used in The Search Thing.
+
+<Note>
+The Search Thing project currently does not have automated unit or integration tests. This page covers linting and code quality checks that are in place.
+</Note>
+
+## Code quality tools
+
+### Python backend
+
+The Python backend follows standard practices but does not currently have formal linting configuration files in the repository.
+
+#### Manual code checks
+
+You can manually check code quality using standard Python tools:
+
+```bash
+# Type checking with mypy
+pip install mypy
+mypy backend/
+
+# Code formatting with black
+pip install black
+black backend/ --check
+
+# Import sorting with isort
+pip install isort
+isort backend/ --check-only
+```
+
+### Rust code
+
+Rust code can be checked using Cargo's built-in tools.
+
+#### Format checking
+
+Check Rust code formatting:
+
+```bash
+cargo fmt --check
+```
+
+Automatically format Rust code:
+
+```bash
+cargo fmt
+```
+
+#### Linting with Clippy
+
+Run Clippy for Rust linting:
+
+```bash
+cargo clippy
+```
+
+For stricter checks:
+
+```bash
+cargo clippy -- -D warnings
+```
+
+#### Rust tests
+
+Run Rust unit tests (if any are added):
+
+```bash
+cargo test
+```
+
+### Electron client
+
+The client uses ESLint and Prettier for code quality.
+
+#### Linting
+
+Lint TypeScript and React code:
+
+```bash
+cd client
+npm run lint
+```
+
+This runs ESLint with automatic fixing enabled.
+
+#### ESLint configuration
+
+The client uses a comprehensive ESLint configuration in `eslint.config.mjs`:
+
+- **TypeScript ESLint** - Type-aware linting
+- **React plugin** - React-specific rules
+- **React Hooks plugin** - Enforces hooks rules
+
+<CodeGroup>
+```javascript Key rules
+// Unused variables (warning)
+'@typescript-eslint/no-unused-vars': [
+  'warn',
+  {
+    argsIgnorePattern: '^_',
+    varsIgnorePattern: '^_',
+  },
+]
+
+// Console statements (warning, error/warn allowed)
+'no-console': ['warn', { allow: ['warn', 'error'] }]
+
+// React hooks rules
+'react-hooks/rules-of-hooks': 'error'
+'react-hooks/exhaustive-deps': 'warn'
+```
+
+```javascript Ignored paths
+ignores: [
+  'node_modules/**',
+  'dist/**',
+  'build/**',
+  'out/**',
+  '.vscode/**',
+  '.git/**',
+]
+```
+</CodeGroup>
+
+#### Code formatting
+
+Format code with Prettier:
+
+```bash
+cd client
+npm run format
+```
+
+Prettier configuration is in `client/.prettierrc`.
+
+## Running the full quality check suite
+
+To run all code quality checks before committing:
+
+<Steps>
+
+<Step title="Format Rust code">
+```bash
+cargo fmt
+```
+</Step>
+
+<Step title="Lint Rust code">
+```bash
+cargo clippy
+```
+</Step>
+
+<Step title="Format client code">
+```bash
+cd client
+npm run format
+```
+</Step>
+
+<Step title="Lint client code">
+```bash
+cd client
+npm run lint
+```
+</Step>
+
+</Steps>
+
+## Local storage testing
+
+The Electron app uses SQLite databases for local storage:
+
+### Search history database
+
+Location: `app.getPath('userData')/search-history.db`
+
+- **Windows**: `C:\Users\<you>\AppData\Roaming\<YourApp>\search-history.db`
+- **macOS**: `~/Library/Application Support/<YourApp>/search-history.db`
+- **Linux**: `~/.config/<YourApp>/search-history.db`
+
+Schema defined in: `client/lib/storage/search-history-store.ts`
+
+### Keybinds database
+
+Location: `app.getPath('userData')/keybinds.db`
+
+- **Windows**: `C:\Users\<you>\AppData\Roaming\<YourApp>\keybinds.db`
+- **macOS**: `~/Library/Application Support/<YourApp>/keybinds.db`
+- **Linux**: `~/.config/<YourApp>/keybinds.db`
+
+Schema defined in: `client/lib/storage/keybinds-db-store.ts`
+
+<Note>
+You can inspect these SQLite databases using tools like [DB Browser for SQLite](https://sqlitebrowser.org/) or the `sqlite3` command-line tool.
+</Note>
+
+## Manual testing workflow
+
+### Backend API testing
+
+Test the backend API endpoints manually:
+
+<Tabs>
+  <Tab title="Index a directory">
+    ```bash
+    # macOS/Linux
+    curl "http://localhost:8000/api/index?dir=/path/to/folder"
+    
+    # Windows PowerShell
+    curl.exe --get "http://localhost:8000/api/index" --data-urlencode "dir=C:\path with spaces"
+    ```
+  </Tab>
+  
+  <Tab title="Search">
+    ```bash
+    curl "http://localhost:8000/api/search?q=meeting notes"
+    ```
+  </Tab>
+</Tabs>
+
+### IPC communication testing
+
+The Electron UI uses IPC (Inter-Process Communication) to communicate with the FastAPI backend.
+
+Implementation: `client/lib/conveyor/handlers/search-handler.ts`
+
+<Note>
+To test IPC communication, use the Electron DevTools console and monitor network requests to `http://localhost:8000`.
+</Note>
+
+### Video processing testing
+
+To test video indexing:
+
+1. Index a directory containing video files
+2. Verify that:
+   - Videos are split into chunks
+   - Audio is extracted
+   - Thumbnails are generated
+   - Transcripts are embedded
+   - Frame summaries are created
+
+### Image processing testing
+
+To test image indexing:
+
+1. Index a directory containing images
+2. Verify that:
+   - Structured summaries are generated
+   - Summaries are embedded for search
+   - Images are searchable by content
+
+## File type testing
+
+Supported file types are defined in `config/file_types.json`.
+Ignored files and extensions are in `config/ignore.json`.
+
+To test file type handling:
+
+1. Create a test directory with various file types
+2. Run indexing on the directory
+3. Verify that only supported types are processed
+4. Verify that ignored files are skipped
+
+## Future testing improvements
+
+Considerations for adding comprehensive tests:
+
+- **Unit tests** for Python indexing logic
+- **Integration tests** for API endpoints
+- **Rust unit tests** for file processing functions
+- **Component tests** for React UI components
+- **End-to-end tests** for the full indexing and search workflow
+- **Performance benchmarks** for search response times
+
+<Warning>
+When adding tests, be careful with test fixtures that might contain sensitive data. Always use mock data for API keys and personal directories.
+</Warning>

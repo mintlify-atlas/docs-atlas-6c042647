@@ -1,0 +1,346 @@
+---
+title: Video search
+description: Search video content using transcripts and frame summaries
+---
+
+The Search Thing indexes videos by chunking them into segments, transcribing audio, and generating AI summaries of visual frames. This creates searchable embeddings for both spoken content and visual elements.
+
+## Video chunking
+
+Videos are automatically chunked into 30-second segments using FFmpeg:
+
+```rust
+// From src/index.rs:342
+let output = Command::new("ffmpeg")
+    .arg("-y")
+    .arg("-i")
+    .arg(&normalized_vp)
+    .arg("-c:v")
+    .arg("libx264")
+    .arg("-crf")
+    .arg("18")  // High quality
+    .arg("-preset")
+    .arg("fast")
+    .arg("-c:a")
+    .arg("aac")
+    .arg("-map")
+    .arg("0:v")
+    .arg("-map")
+    .arg("0:a?")  // Optional audio stream
+    .arg("-f")
+    .arg("segment")
+    .arg("-segment_time")
+    .arg(&chunk_duration_secs.to_string())  // 30.0 seconds
+    .arg("-reset_timestamps")
+    .arg("1")
+    .arg(&output_template)
+    .output()
+```
+
+<Note>
+Videos shorter than 30 seconds are not chunked — they're processed as a single segment.
+</Note>
+
+### Parallel processing
+
+The Rust indexer processes all chunks in parallel using Rayon:
+
+```rust
+// From src/index.rs:408
+let results: Result<Vec<String>, String> = py.detach(|| {
+    all_chunk_paths
+        .par_iter()  // Parallel iterator
+        .map(|chunk_path| {
+            // Extract audio and thumbnails in parallel for this chunk
+            let audio_result = extract_audio_internal(chunk_path, &audio_dir_clone);
+            let thumb_result = extract_thumbnails_internal(chunk_path, 0.0, &chunk_thumb_dir);
+            
+            match (audio_result, thumb_result) {
+                (Ok(audio_path), Ok(thumb_paths)) => {
+                    Ok(format!("{}|{}|{}", chunk_path, audio_path, thumb_paths))
+                }
+                (Err(e), _) => Err(format!("Audio extraction failed: {}", e)),
+                (_, Err(e)) => Err(format!("Thumbnail extraction failed: {}", e)),
+            }
+        })
+        .collect()
+});
+```
+
+## Audio extraction and transcription
+
+### Extract audio from chunks
+
+```rust
+// From src/index.rs:467
+fn extract_audio_internal(video_path: &str, output_dir: &str) -> Result<String, String> {
+    // Check if video has audio stream
+    if !has_audio_stream(&normalized_vp) {
+        return Ok("NO_AUDIO".to_string());
+    }
+    
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg("-i")
+        .arg(&normalized_vp)
+        .arg("-vn")  // No video
+        .arg("-acodec")
+        .arg(&codec)
+        .arg("-b:a")
+        .arg(&bitrate_or_samplerate)
+        .arg(&output_path);
+}
+```
+
+### Transcribe with Groq Whisper
+
+Transcription happens in Python using Groq's Whisper API with word-level timestamps:
+
+```python
+# From backend/indexer/video_indexer.py:22
+def transcribe_audio_file_groq(audio_path: Path | tuple[str, bytes]) -> dict:
+    client = get_groq_client()
+    
+    granularities: List[Literal["word", "segment"]] = ["word"]
+    transcription = client.audio.transcriptions.create(
+        file=file_arg,
+        model="whisper-large-v3-turbo",
+        temperature=0,
+        response_format="verbose_json",
+        timestamp_granularities=granularities,
+    )
+```
+
+<Info>
+Transcripts include word-level timestamps, enabling precise search within video content.
+</Info>
+
+### Parallel transcription
+
+```python
+# From backend/indexer/video_indexer.py:169
+async def generate_transcripts(audio_data: dict[str, bytes]) -> dict[str, dict]:
+    """
+    Transcribe audio from in-memory dict (chunk_key -> audio bytes).
+    Processes 4 at a time in parallel using Groq API.
+    """
+    loop = asyncio.get_event_loop()
+    max_workers = 4
+    
+    def process_batch():
+        results = {}
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_key = {
+                executor.submit(transcribe_audio_file_groq, (k, v)): k
+                for k, v in audio_data.items()
+            }
+            
+            for future in as_completed(future_to_key):
+                chunk_key = future_to_key[future]
+                try:
+                    result = future.result()
+                    results[chunk_key] = result
+                except Exception as e:
+                    results[chunk_key] = {
+                        "audio_file": chunk_key,
+                        "error": str(e),
+                    }
+        return results
+```
+
+## Thumbnail generation
+
+Three thumbnails are extracted from each chunk: start, middle, and end.
+
+```rust
+// From src/index.rs:541
+let duration_str = check_video_duration(&normalized_video_path)?;
+let duration = duration_str.parse::<f64>()?;
+
+let epsilon = 0.1;  // 100ms into the video
+start_ts = if duration > epsilon { epsilon } else { 0.0 };
+middle_ts = (duration / 2.0).max(0.0);
+let end_offset = 0.2;  // 200ms before the end
+end_ts = if duration > end_offset {
+    (duration - end_offset).max(0.0)
+} else {
+    (duration * 0.8).max(0.0)
+};
+```
+
+### Extract single frame
+
+```rust
+// From src/index.rs:581
+let run_ffmpeg_thumbnail = |ts: f64, out_path: &str| -> Result<(), String> {
+    let output = Command::new("ffmpeg")
+        .arg("-y")  // Overwrite if exists
+        .arg("-ss")
+        .arg(ts.to_string())
+        .arg("-i")
+        .arg(&normalized_video_path)
+        .arg("-frames:v")
+        .arg("1")  // Single frame
+        .arg("-update")
+        .arg("1")
+        .arg("-q:v")
+        .arg("2")  // High quality
+        .arg(out_path)
+        .output()
+};
+```
+
+<Tip>
+Thumbnails use small time offsets from edges to avoid black frames or decoding issues.
+</Tip>
+
+## Frame summary generation
+
+Thumbnails are analyzed by a vision model to generate searchable descriptions:
+
+```python
+# From backend/indexer/video_indexer.py:278
+async def generate_frame_summaries(
+    thumbnails_data: dict[str, list[bytes]],
+) -> dict[str, list[dict]]:
+    client = get_groq_client()
+    batch_size = 5
+    max_workers = 4
+    
+    def summarize_image_bytes(image_id: str, image_bytes: bytes) -> dict:
+        data_uri = _bytes_to_data_uri(image_bytes, "jpeg")
+        prompt = (
+            "You are an expert vision assistant. Provide a concise JSON summary for "
+            "the provided video frame. Respond with JSON only (no code fences). Use the schema: "
+            '{"summary": "<1-2 sentences>", "objects": ["..."], "actions": ["..."], '
+            '"setting": "<location or scene>", "quality": "<good|low>"}'
+        )
+        response = client.chat.completions.create(
+            model="meta-llama/llama-4-maverick-17b-128e-instruct",
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                ],
+            }],
+            max_tokens=500,
+            temperature=0.2,
+        )
+```
+
+### Structured frame metadata
+
+```python
+# From backend/indexer/video_indexer.py:222
+def _normalize_summary_content(content_str: str) -> dict:
+    parsed_obj = json.loads(text)
+    
+    return {
+        "summary": parsed_obj.get("summary"),
+        "objects": parsed_obj.get("objects", []),
+        "actions": parsed_obj.get("actions", []),
+        "setting": parsed_obj.get("setting", ""),
+        "quality": parsed_obj.get("quality", ""),
+    }
+```
+
+<Accordion title="Example frame summary">
+```json
+{
+  "image": "video_chunk_001_1",
+  "summary": {
+    "summary": "A person standing at a whiteboard explaining a concept with diagrams.",
+    "objects": ["person", "whiteboard", "marker", "diagrams"],
+    "actions": ["explaining", "pointing", "writing"],
+    "setting": "classroom or office",
+    "quality": "good"
+  }
+}
+```
+</Accordion>
+
+## Creating embeddings
+
+Both transcripts and frame summaries are stored as embeddings in HelixDB:
+
+<CodeGroup>
+```python Transcript embeddings
+# From backend/indexer/video_indexer.py:576
+async def create_transcript_embeddings(chunk_id: str, content: str) -> str:
+    helix_client = get_helix_client()
+    return json.dumps(
+        helix_client.query(
+            "CreateTranscriptEmbeddings",
+            {"chunk_id": chunk_id, "content": content},
+        )
+    )
+```
+
+```python Frame embeddings
+# From backend/indexer/video_indexer.py:587
+async def create_frame_summary_embeddings(chunk_id: str, content: str) -> str:
+    helix_client = get_helix_client()
+    return json.dumps(
+        helix_client.query(
+            "CreateFrameSummaryEmbeddings",
+            {"chunk_id": chunk_id, "content": content},
+        )
+    )
+```
+</CodeGroup>
+
+## Complete indexing flow
+
+```python
+# From backend/indexer/video_indexer.py:597
+async def indexer_function(
+    video_id,
+    content_hash,
+    video_paths: List[str] | str,
+) -> List[dict]:
+    # Step 1 & 2: Chunk videos + extract audio/thumbnails (Rust, parallel)
+    results = rust_indexer(paths_for_rust, 30.0, str(output_dir))
+    
+    # Build in-memory dicts from Rust output
+    audio_data: dict[str, bytes] = {}
+    thumbnails_data: dict[str, list[bytes]] = {}
+    
+    # Step 3: Transcribe audio (Python, 4 parallel workers)
+    transcript_results = await generate_transcripts(audio_data)
+    
+    # Step 4: Generate frame summaries (Python, vision model)
+    frame_summary_results = await generate_frame_summaries(thumbnails_data)
+    
+    # Step 5: Create video node and chunk nodes with embeddings
+    await create_video(video_id, content_hash, num_of_chunks, path=video_path)
+    
+    for chunk:
+        await create_chunk(video_id, chunk_id, start_time, end_time, transcript)
+        await create_transcript_embeddings(chunk_id, transcript_json)
+        await create_frame_summary_embeddings(chunk_id, frame_summary_json)
+```
+
+<Note>
+The entire pipeline runs asynchronously with parallel processing at every stage for maximum performance.
+</Note>
+
+## Searching videos
+
+```python
+# From backend/search.py:19
+async def search_videos(search_query: str, limit: int = 5) -> dict:
+    """
+    Search across transcript + frame summary embeddings.
+    """
+    search_params = {"search_text": search_query}
+    response = get_helix_client().query("CombinedSearch", search_params)
+    
+    transcripts = result_data.get("transcripts", [])
+    frames = result_data.get("frames", [])
+    
+    # Combine and deduplicate results
+    append_results(transcripts)
+    if len(results) < limit:
+        append_results(frames)
+```

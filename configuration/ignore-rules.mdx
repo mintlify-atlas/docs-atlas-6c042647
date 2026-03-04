@@ -1,0 +1,382 @@
+---
+title: Ignore rules
+description: Configure which files and extensions The Search Thing should skip during indexing
+---
+
+The Search Thing allows you to exclude specific files and file extensions from indexing using ignore rules. This is useful for skipping sensitive files, build artifacts, or file types that shouldn't be searchable.
+
+## Configuration file
+
+Ignore rules are defined in `config/ignore.json` at the project root:
+
+```json config/ignore.json
+{
+  "ignore": [".env", ".env.local"]
+}
+```
+
+<Note>
+  By default, environment files (`.env` and `.env.local`) are ignored to prevent indexing sensitive API keys and credentials.
+</Note>
+
+## Configuration format
+
+The ignore configuration supports two types of rules:
+
+### Ignore specific files
+
+Use the `ignore_files` array to exclude files by exact name:
+
+```json
+{
+  "ignore_files": [".env", ".env.local", "secrets.txt", "credentials.json"]
+}
+```
+
+File matching is:
+- **Case-insensitive**: `.ENV` and `.env` are treated the same
+- **Exact match**: Only matches the complete filename
+- **Works with any extension**: Can ignore files with or without extensions
+
+### Ignore file extensions
+
+Use the `ignore_extensions` array to exclude all files with specific extensions:
+
+```json
+{
+  "ignore_extensions": [".log", ".tmp", ".cache", ".pyc"]
+}
+```
+
+Extension matching:
+- Automatically normalized to lowercase with leading dot
+- Matches all files ending with that extension
+- Works recursively through all subdirectories
+
+### Legacy format
+
+For backward compatibility, you can use the `ignore` key (treated as `ignore_files`):
+
+```json
+{
+  "ignore": [".env", ".env.local"]
+}
+```
+
+<Warning>
+  The `ignore` key is deprecated. Use `ignore_files` and `ignore_extensions` for clarity.
+</Warning>
+
+## Complete example
+
+Here's a comprehensive ignore configuration:
+
+```json config/ignore.json
+{
+  "ignore_files": [
+    ".env",
+    ".env.local",
+    ".env.production",
+    "secrets.json",
+    "credentials.txt",
+    ".DS_Store",
+    "Thumbs.db"
+  ],
+  "ignore_extensions": [
+    ".log",
+    ".tmp",
+    ".cache",
+    ".pyc",
+    ".pyo",
+    ".swp",
+    ".bak",
+    ".lock"
+  ]
+}
+```
+
+## How ignore rules are loaded
+
+The indexing service loads ignore rules at runtime:
+
+```python backend/services/indexing.py
+def _load_ignore_config() -> tuple[set[str], set[str]]:
+    path = CONFIG_DIR / "ignore.json"
+
+    try:
+        with path.open(encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError) as e:
+        logger.warning("Could not load ignore.json: %s", e)
+        return set(), set()
+
+    ignore_exts_raw = []
+    ignore_files_raw = []
+    if isinstance(data, dict):
+        ignore_exts_raw = data.get("ignore_extensions", [])
+        ignore_files_raw = data.get("ignore_files", [])
+        if not ignore_exts_raw and "ignore" in data:
+            ignore_exts_raw = data.get("ignore", [])
+
+    ignore_exts = {
+        _normalize_extension(ext)
+        for ext in ignore_exts_raw
+        if isinstance(ext, str) and _normalize_extension(ext)
+    }
+    ignore_files = {
+        name.strip().lower()
+        for name in ignore_files_raw
+        if isinstance(name, str) and name.strip()
+    }
+
+    return ignore_exts, ignore_files
+```
+
+Key behaviors:
+- Returns empty sets if the file is missing or contains invalid JSON
+- Falls back to `ignore` key if `ignore_extensions` is not present
+- Normalizes all extensions to lowercase with leading dot
+- Converts file names to lowercase and trims whitespace
+
+## How files are filtered
+
+During indexing, files are checked against ignore rules:
+
+```python backend/services/indexing.py
+def _collect_files_by_extension_with_ignore(
+    root: str,
+    extensions: list[str],
+    ignore_exts: set[str],
+    ignore_files: set[str],
+) -> list[str]:
+    ext_set = {ext.lower() for ext in extensions}
+    ignore_ext_set = {ext.lower() for ext in ignore_exts}
+    ignore_file_set = {name.lower() for name in ignore_files}
+
+    if os.path.isfile(root):
+        base_name = os.path.basename(root).lower()
+        if base_name in ignore_file_set:
+            return []
+        ext = os.path.splitext(root)[1].lower()
+        if ext in ignore_ext_set:
+            return []
+        return [root] if ext in ext_set else []
+
+    matches: list[str] = []
+    for current_root, _, files in os.walk(root):
+        for name in files:
+            base_name = name.lower()
+            if base_name in ignore_file_set:
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext in ignore_ext_set:
+                continue
+            if ext in ext_set:
+                matches.append(os.path.join(current_root, name))
+    return matches
+```
+
+The filtering process:
+1. Converts all checks to lowercase for case-insensitive matching
+2. Checks if filename matches any ignored file
+3. Checks if extension matches any ignored extension
+4. Only includes files that pass both checks and match a supported file type
+
+## Use cases
+
+### Skip sensitive files
+
+Prevent API keys, passwords, and credentials from being indexed:
+
+```json
+{
+  "ignore_files": [
+    ".env",
+    ".env.local",
+    ".env.production",
+    "secrets.json",
+    "credentials.txt",
+    "id_rsa",
+    "id_rsa.pub",
+    "aws_credentials"
+  ]
+}
+```
+
+<Warning>
+  Always add sensitive files to ignore rules. Even if you plan to keep your index private, it's good security practice to prevent credentials from being embedded.
+</Warning>
+
+### Skip build artifacts
+
+Exclude generated files and build outputs:
+
+```json
+{
+  "ignore_extensions": [
+    ".pyc",
+    ".pyo",
+    ".so",
+    ".dll",
+    ".class",
+    ".o",
+    ".obj"
+  ],
+  "ignore_files": [
+    "package-lock.json",
+    "yarn.lock",
+    "poetry.lock"
+  ]
+}
+```
+
+### Skip system files
+
+Ignore operating system metadata:
+
+```json
+{
+  "ignore_files": [
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    ".localized"
+  ]
+}
+```
+
+### Skip temporary files
+
+Exclude editor and runtime temporary files:
+
+```json
+{
+  "ignore_extensions": [
+    ".swp",
+    ".swo",
+    ".tmp",
+    ".temp",
+    ".bak",
+    "~"
+  ]
+}
+```
+
+## Ignore patterns vs file types
+
+Ignore rules take precedence over file type configuration:
+
+1. **First**: File is checked against ignore rules
+2. **Then**: If not ignored, file is checked against supported file types
+3. **Finally**: Matching files are indexed
+
+Example:
+```json config/file_types.json
+{
+  "text": [".txt", ".log"]
+}
+```
+
+```json config/ignore.json
+{
+  "ignore_extensions": [".log"]
+}
+```
+
+Result: `.log` files will **not** be indexed, even though they're in the text file types list.
+
+## Extension normalization
+
+Extensions are automatically normalized:
+
+```python backend/services/indexing.py
+def _normalize_extension(ext: str) -> str:
+    ext = ext.strip().lower()
+    if not ext:
+        return ext
+    return ext if ext.startswith(".") else f".{ext}"
+```
+
+This means these are all equivalent:
+- `.LOG`
+- `.log`
+- `log`
+- ` .log `
+
+All will be normalized to `.log`.
+
+<Note>
+  You can write extensions with or without the leading dot in your configuration. The system will normalize them automatically.
+</Note>
+
+## Updating ignore rules
+
+To update ignore rules:
+
+### 1. Edit the configuration
+
+```json config/ignore.json
+{
+  "ignore_files": [".env", ".env.local", "secrets.json"],
+  "ignore_extensions": [".log", ".tmp", ".cache"]
+}
+```
+
+### 2. Restart the backend
+
+Ignore rules are loaded when an indexing job starts:
+
+```bash
+python backend/app.py
+```
+
+### 3. Reindex
+
+Run a new indexing job to apply the updated rules:
+
+```bash
+curl "http://localhost:8000/api/index?dir=/path/to/your/files"
+```
+
+<Warning>
+  Changing ignore rules does not remove previously indexed files. If you accidentally indexed sensitive files, you need to manually remove them from the database.
+</Warning>
+
+## Troubleshooting
+
+### Files still being indexed
+
+If files are not being ignored:
+
+1. **Check filename case**: While matching is case-insensitive, verify your configuration doesn't have typos
+2. **Verify JSON syntax**: Invalid JSON will cause the ignore file to be skipped entirely
+3. **Check logs**: Look for `Could not load ignore.json` warnings
+4. **Use correct keys**: Make sure you're using `ignore_files` and `ignore_extensions`, not `ignore_file` (singular)
+
+### Invalid JSON error
+
+If ignore rules aren't loading:
+
+```
+WARNING: Could not load ignore.json: ...
+```
+
+Validate your JSON:
+- Use double quotes for strings
+- No trailing commas in arrays
+- Ensure brackets and braces are balanced
+- Test with [JSONLint](https://jsonlint.com)
+
+### Extension format issues
+
+Extensions are normalized automatically, but if you're seeing unexpected behavior:
+- Ensure extensions don't contain wildcards (`*`, `?`)
+- Don't use path separators (`/`, `\`)
+- Stick to simple extensions like `.txt`, `.log`, `.json`
+
+## Source code reference
+
+Ignore rule handling is implemented in:
+- `backend/services/indexing.py:107-136` - Loading and parsing ignore configuration
+- `backend/services/indexing.py:67-97` - Filtering files with ignore rules
+- `backend/services/indexing.py:100-104` - Extension normalization

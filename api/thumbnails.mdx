@@ -1,0 +1,248 @@
+---
+title: 'Thumbnails endpoint'
+description: 'Retrieve video thumbnails'
+---
+
+## Get video thumbnail
+
+```http
+GET /api/thumbnails/{content_hash}
+```
+
+Retrieve a JPEG thumbnail image for a video file. Thumbnails are automatically generated during the video indexing process and stored in the `videos/thumbnails/` directory.
+
+### Path parameters
+
+<ParamField path="content_hash" type="string" required>
+  The SHA-256 content hash of the video file, represented as a 64-character hexadecimal string. This hash is returned in video search results as the `content_hash` field.
+</ParamField>
+
+### Response
+
+On success, returns the thumbnail image as a JPEG file with the `image/jpeg` content type.
+
+### Errors
+
+<ResponseField name="400" type="Bad Request">
+  The provided content hash is invalid. The hash must be exactly 64 hexadecimal characters (0-9, a-f, A-F).
+</ResponseField>
+
+<ResponseField name="404" type="Not Found">
+  No thumbnail exists for the specified content hash. This can occur if:
+  - The video hasn't been indexed yet
+  - Thumbnail generation failed during indexing
+  - The content hash is incorrect
+</ResponseField>
+
+### Example request
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:8000/api/thumbnails/a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456" \
+  --output thumbnail.jpg
+```
+
+```python Python
+import requests
+
+content_hash = "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456"
+response = requests.get(
+    f"http://localhost:8000/api/thumbnails/{content_hash}"
+)
+
+if response.status_code == 200:
+    with open("thumbnail.jpg", "wb") as f:
+        f.write(response.content)
+    print("Thumbnail saved successfully")
+else:
+    print(f"Error: {response.status_code} - {response.json()['detail']}")
+```
+
+```javascript JavaScript
+const contentHash = "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456";
+const response = await fetch(
+  `http://localhost:8000/api/thumbnails/${contentHash}`
+);
+
+if (response.ok) {
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  
+  // Display in an img element
+  const img = document.createElement("img");
+  img.src = url;
+  document.body.appendChild(img);
+} else {
+  const error = await response.json();
+  console.error(`Error: ${response.status} - ${error.detail}`);
+}
+```
+
+```html HTML (Direct)
+<!-- Use the thumbnail URL directly in an img tag -->
+<img 
+  src="http://localhost:8000/api/thumbnails/a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456" 
+  alt="Video thumbnail"
+  onError="this.style.display='none'"
+/>
+```
+
+</CodeGroup>
+
+### Example success response
+
+The endpoint returns binary image data with headers:
+
+```
+HTTP/1.1 200 OK
+Content-Type: image/jpeg
+Content-Length: 24576
+
+[Binary JPEG data]
+```
+
+### Example error responses
+
+**Invalid content hash (400)**
+
+```json
+{
+  "detail": "Invalid thumbnail id"
+}
+```
+
+**Thumbnail not found (404)**
+
+```json
+{
+  "detail": "Thumbnail not found"
+}
+```
+
+## Getting content hash from search results
+
+The `content_hash` is included in video search results. You can extract it and construct the thumbnail URL:
+
+<CodeGroup>
+
+```python Python
+import requests
+
+# Perform a search
+search_response = requests.get(
+    "http://localhost:8000/api/search",
+    params={"q": "machine learning"}
+)
+results = search_response.json()
+
+# Extract thumbnail URLs from video results
+for result in results["results"]:
+    if result["label"] == "video" and "thumbnail_url" in result:
+        print(f"Video: {result['path']}")
+        print(f"Thumbnail: {result['thumbnail_url']}")
+        print()
+```
+
+```javascript JavaScript
+// Perform a search
+const searchResponse = await fetch(
+  "http://localhost:8000/api/search?q=machine+learning"
+);
+const results = await searchResponse.json();
+
+// Extract thumbnail URLs from video results
+results.results
+  .filter(result => result.label === "video" && result.thumbnail_url)
+  .forEach(result => {
+    console.log(`Video: ${result.path}`);
+    console.log(`Thumbnail: ${result.thumbnail_url}`);
+    console.log();
+  });
+```
+
+</CodeGroup>
+
+## Thumbnail generation
+
+Thumbnails are automatically generated during the video indexing process:
+
+1. When a video is indexed, a frame is extracted
+2. The frame is saved as a JPEG in `videos/thumbnails/`
+3. The filename is `{content_hash}.jpg`
+4. The thumbnail URL is included in search results if the thumbnail exists
+
+<Note>
+  Thumbnails are only available for videos that have been successfully indexed. If a video indexing job failed or is still in progress, the thumbnail may not be available yet.
+</Note>
+
+## Content hash format
+
+The content hash is a SHA-256 hash of the video file content:
+
+- **Length**: Exactly 64 characters
+- **Format**: Hexadecimal (0-9, a-f, case-insensitive)
+- **Example**: `a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456`
+
+### Validation
+
+The endpoint validates the content hash using this regex pattern:
+
+```regex
+[a-fA-F0-9]{64}
+```
+
+Any content hash that doesn't match this pattern will return a 400 error.
+
+## Storage location
+
+Thumbnails are stored at:
+
+```
+{REPO_ROOT}/videos/thumbnails/{content_hash}.jpg
+```
+
+Where `REPO_ROOT` is the parent directory of the backend application.
+
+## Performance considerations
+
+- Thumbnails are served as static files via FastAPI's `FileResponse`
+- No caching headers are set, so browsers may cache thumbnails
+- Thumbnail files are typically small (< 100 KB)
+- The endpoint performs filesystem lookups, so response time depends on disk I/O
+
+## Use cases
+
+### Display thumbnails in search results
+
+```javascript
+const searchResults = document.getElementById('results');
+
+results.results.forEach(result => {
+  if (result.label === 'video') {
+    const item = document.createElement('div');
+    item.className = 'search-result';
+    
+    if (result.thumbnail_url) {
+      const img = document.createElement('img');
+      img.src = result.thumbnail_url;
+      img.alt = result.path;
+      item.appendChild(img);
+    }
+    
+    const title = document.createElement('h3');
+    title.textContent = result.path.split('/').pop();
+    item.appendChild(title);
+    
+    searchResults.appendChild(item);
+  }
+});
+```
+
+### Preview videos before opening
+
+Use thumbnails to give users a visual preview of video content before they decide to open the full video file.
+
+### Create a gallery view
+
+Build a gallery interface showing thumbnails for all indexed videos, allowing users to browse visually.
